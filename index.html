@@ -3150,7 +3150,21 @@ function aviso(){
   if(S.readOnly)return '<div class="banner">Você está vendo este caderno sem permissão de edição.</div>';
   return "";
 }
+/* link #sugestao: abre a semana padrão já reorganizada no editor, para conferir e salvar */
+function semanaSugerida(){
+  const base=clone(slotsPadrao()),um=d=>(base[d]||[])[0];
+  const seg=um("1"),qua=um("3"),novo={...base};
+  const bloco=(d,s,min,id)=>s?[{id:s.id||id,trilha:s.trilha,min}]:[];
+  // segunda (compromisso à noite) fica com a leitura mais leve da quarta; o que era da segunda vai para a quarta
+  novo["1"]=bloco("1",qua?{...qua,id:seg?seg.id:"seg1"}:seg,20,"seg1");
+  novo["3"]=bloco("3",seg?{...seg,id:qua?qua.id:"qua1"}:qua,60,"qua1");
+  novo["2"]=bloco("2",um("2"),30,"ter1");
+  novo["4"]=bloco("4",um("4"),60,"qui1");
+  novo["5"]=bloco("5",um("5"),45,"sex1");
+  return novo;
+}
 function render(){
+  if(S.ready&&location.hash==="#sugestao"){history.replaceState(null,"","#semana");irParaSemana(mondayOf(new Date()));S.editWeek=semanaSugerida();setTimeout(()=>toast("Semana sugerida aberta. Confira e toque em “Salvar como padrão”."),300)}
   lerHash();
   document.querySelectorAll("nav.tabs a").forEach(a=>a.setAttribute("aria-current",a.dataset.view===S.view?"page":"false"));
   const info=cicloAtualInfo();$("brand-sub").textContent=S.cfg?etapaLabel(etapaAtual())+(info?" · "+info.titulo:""):"";
