@@ -1088,7 +1088,7 @@ function telaSemana(){
       (S.editWeek[d.i]||[]).forEach((s,idx)=>{
         h+='<div class="strip edit" style="--c:'+T(s.trilha).cor+'">'
           +'<select aria-label="Trilha" data-act="slot-trilha" data-dia="'+d.i+'" data-idx="'+idx+'">'+slotTrilhas().map(t=>'<option value="'+t+'"'+(t===s.trilha?" selected":"")+'>'+esc(T(t).curto)+'</option>').join("")+'</select>'
-          +'<select aria-label="Duração" data-act="slot-min" data-dia="'+d.i+'" data-idx="'+idx+'">'+[30,45,60,90,120].map(m=>'<option value="'+m+'"'+(m===Number(s.min)?" selected":"")+'>'+fmtHM(m)+'</option>').join("")+'</select>'
+          +'<select aria-label="Duração" data-act="slot-min" data-dia="'+d.i+'" data-idx="'+idx+'">'+[15,20,30,40,45,60,90,120].map(m=>'<option value="'+m+'"'+(m===Number(s.min)?" selected":"")+'>'+fmtHM(m)+'</option>').join("")+'</select>'
           +'<select aria-label="Mover para" data-act="slot-dia" data-dia="'+d.i+'" data-idx="'+idx+'">'+DIAS.map(x=>'<option value="'+x.i+'"'+(x.i===d.i?" selected":"")+'>'+x.c+'</option>').join("")+'</select>'
           +'<button class="btn sm ghost" data-act="slot-remover" data-dia="'+d.i+'" data-idx="'+idx+'">Remover</button></div>';
       });
