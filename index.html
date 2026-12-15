@@ -1074,7 +1074,7 @@ function telaSemana(){
     else{const a=emLeitura(t);txt=a.lendo.length?a.lendo.map(b=>esc(b.titulo)).join(" · "):(a.prox?'<span class="muted">Próximo: '+esc(a.prox.titulo)+'</span>':'<span class="muted">—</span>')}
     return '<div class="now" style="--c:'+T(t).cor+'"><div class="lab">'+esc(T(t).curto)+'</div><div class="tt" style="font-size:14px">'+txt+'</div></div>';
   }).join("");
-  let h='<section class="card"><div class="spread"><div><div class="small muted">'+etapaLabel(etapaAtual())+' · '+esc(semLabel)+'</div><h2>'+esc(info?info.titulo:"Plano de estudos")+'</h2></div>'
+  let h=bannerSugestao(editando)+'<section class="card"><div class="spread"><div><div class="small muted">'+etapaLabel(etapaAtual())+' · '+esc(semLabel)+'</div><h2>'+esc(info?info.titulo:"Plano de estudos")+'</h2></div>'
    +'<div style="min-width:190px"><div class="spread small"><span title="Tempo do cronômetro e registrado à mão">Horas estudadas</span><strong class="hours">'+fmtHM(feito)+' / '+fmtHM(plano)+'</strong></div><div class="meter" role="progressbar" aria-valuenow="'+pct+'" aria-valuemin="0" aria-valuemax="100"><span style="width:'+pct+'%"></span></div>'+(falta?'<div class="small miss" style="margin-top:4px">Não estudado: '+fmtHM(falta)+'</div>':'')+'<div class="small muted" style="margin-top:4px">Tempo registrado: '+fmtHM(minutosCronometrados(ws))+' · <a href="#historico">Histórico</a></div></div></div>'
    +'<div class="now-grid">'+agora+'</div></section>';
   h+='<div class="spread"><div class="weeknav"><button class="btn" data-act="sem-ant" aria-label="Semana anterior">‹</button><span class="range">'+fmtDM(ws)+' – '+fmtDM(addDays(ws,6))+'</span><button class="btn" data-act="sem-prox" aria-label="Próxima semana">›</button><button class="btn ghost" data-act="sem-hoje">Hoje</button></div>'
@@ -3163,6 +3163,13 @@ function semanaSugerida(){
   novo["5"]=bloco("5",um("5"),45,"sex1");
   return novo;
 }
+function bannerSugestao(editando){
+  let fora=false;try{fora=localStorage.getItem("sugestao-semana-dispensada")==="1"}catch(e){}
+  if(editando||fora||S.readOnly)return "";
+  const min=x=>JSON.stringify(["1","2","3","4","5"].map(d=>(x[d]||[]).map(b=>Number(b.min))));
+  if(min(slotsPadrao())===min(semanaSugerida()))return "";
+  return '<section class="card" style="border-left:4px solid var(--accent)"><strong>Semana sugerida para dias corridos</strong><p class="small">Segunda 20 min com leitura leve, terça 30 min, Marx na quarta, sexta 45 min. Fim de semana igual.</p><div class="row"><button class="btn primary sm" data-act="sem-sugestao">Ver e aplicar</button><button class="btn ghost sm" data-act="sem-sugestao-fora">Dispensar</button></div></section>';
+}
 function render(){
   if(S.ready&&location.hash==="#sugestao"){history.replaceState(null,"","#semana");irParaSemana(mondayOf(new Date()));S.editWeek=semanaSugerida();setTimeout(()=>toast("Semana sugerida aberta. Confira e toque em “Salvar como padrão”."),300)}
   lerHash();
@@ -3192,6 +3199,8 @@ const ACOES={
   "sem-cancelar":()=>{S.editWeek=null;render()},
   "sem-salvar":()=>salvarSemana(d=>{d.slots=S.editWeek}).then(()=>{S.editWeek=null;render();toast("Semana reorganizada.")}).catch(()=>{}),
   "sem-padrao":async()=>{const n=clone(cfg());n.semana=S.editWeek;await salvarConfig(n,"Semana padrão atualizada.");if(wk().slots)await salvarSemana(d=>{delete d.slots}).catch(()=>{});S.editWeek=null;render()},
+  "sem-sugestao":()=>{irParaSemana(mondayOf(new Date()));S.editWeek=semanaSugerida();render();toast("Confira os blocos e toque em “Salvar como padrão”.")},
+  "sem-sugestao-fora":()=>{try{localStorage.setItem("sugestao-semana-dispensada","1")}catch(e){}render()},
   "sem-reset":()=>salvarSemana(d=>{delete d.slots}).then(()=>{S.editWeek=null;render();toast("Semana voltou ao padrão.")}).catch(()=>{}),
   "slot-adicionar":el=>{(S.editWeek[el.dataset.dia]=S.editWeek[el.dataset.dia]||[]).push({id:uid("s"),trilha:bookTrilhas()[0],min:60});render()},
   "slot-remover":el=>{S.editWeek[el.dataset.dia].splice(Number(el.dataset.idx),1);render()},
