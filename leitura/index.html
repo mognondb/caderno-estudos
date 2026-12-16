@@ -436,7 +436,7 @@ mark.mt-m.pisca{outline:3px solid var(--accent)}
 <main id="main"><p class="muted">Abrindo a estante…</p></main>
 <div id="reader-root"></div>
 <div id="modal-root"></div>
-<input type="file" id="epub-input" accept=".epub,application/epub+zip" hidden>
+<input type="file" id="epub-input" accept=".epub,.pdf,.docx,application/epub+zip,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden>
 <input type="file" id="bk-file" accept=".json,application/json" hidden>
 <input type="file" id="kindle-file" accept=".txt,text/plain" hidden>
 <script>
@@ -449,8 +449,10 @@ mark.mt-m.pisca{outline:3px solid var(--accent)}
 const SUPABASE_URL = "https://yiijoqesiadcuoqmyogf.supabase.co";
 const SUPABASE_ANON_KEY = "sb_publishable_C7gWfaR3_bFOe06KhJeAOA_bE3AY-MB";
 const PREFIXO = "leitura_";          // coleções deste caderno na tabela docs
-const BUCKET_LIVROS = "livros";      // pasta privada dos arquivos EPUB
+const BUCKET_LIVROS = "livros";      // pasta privada dos arquivos (EPUB, PDF, Word)
 const PASTA_BACKUP = "leitura";      // subpasta das cópias automáticas
+// Página pública de um livro compartilhado: ?ler=<código>. Abre sem login.
+window.PARTILHA_TOKEN = (new URLSearchParams(location.search).get("ler") || "").replace(/[^A-Za-z0-9]/g, "").slice(0, 64);
 
 (function(){
   let guardado = {};try{guardado = JSON.parse(localStorage.getItem("caderno-supabase") || "{}")}catch(e){}
@@ -578,16 +580,18 @@ const PASTA_BACKUP = "leitura";      // subpasta das cópias automáticas
     document.addEventListener("visibilitychange", () => {if(document.visibilityState === "visible") recarregarTudo()});
   }
 
-  /* ---------- arquivos EPUB (pasta privada "livros") ---------- */
+  /* ---------- arquivos dos livros (pasta privada "livros"): epub, pdf, docx ---------- */
+  const MIME = {epub: "application/epub+zip", pdf: "application/pdf", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document"};
+  const caminho = (id, ext) => usuario.id + "/" + id + "." + (MIME[ext] ? ext : "epub");
   const assets = {
-    async upload(file){
-      const id = novoIdLocal();
-      const {error} = await sb.storage.from(BUCKET_LIVROS).upload(usuario.id + "/" + id + ".epub", file, {contentType: "application/epub+zip", upsert: false});
-      if(error) throw erro(error, /bucket|not found/i.test(error.message) ? "sem_pasta" : /size|large/i.test(error.message) ? "too_large" : "unavailable");
+    async upload(file, ext){
+      const id = novoIdLocal();ext = MIME[ext] ? ext : "epub";
+      const {error} = await sb.storage.from(BUCKET_LIVROS).upload(caminho(id, ext), file, {contentType: MIME[ext], upsert: false});
+      if(error) throw erro(error, /bucket|not found/i.test(error.message) ? "sem_pasta" : /mime|type/i.test(error.message) ? "tipo_recusado" : /size|large/i.test(error.message) ? "too_large" : "unavailable");
       return {id};
     },
-    async delete(id){const {error} = await sb.storage.from(BUCKET_LIVROS).remove([usuario.id + "/" + id + ".epub"]);if(error) throw erro(error)},
-    async baixar(id){const {data, error} = await sb.storage.from(BUCKET_LIVROS).download(usuario.id + "/" + id + ".epub");if(error) throw erro(error);return await data.arrayBuffer()}
+    async delete(id, ext){const {error} = await sb.storage.from(BUCKET_LIVROS).remove([caminho(id, ext)]);if(error) throw erro(error)},
+    async baixar(id, ext){const {data, error} = await sb.storage.from(BUCKET_LIVROS).download(caminho(id, ext));if(error) throw erro(error);return await data.arrayBuffer()}
   };
 
   /* ---------- cópias automáticas: pasta "backups", subpasta "leitura" ---------- */
@@ -605,6 +609,28 @@ const PASTA_BACKUP = "leitura";      // subpasta das cópias automáticas
     },
     async baixar(nome){const {data, error} = await sb.storage.from("backups").download(this.pasta() + "/" + nome);if(error) throw erro(error);return await data.text()},
     async apagar(nomes){const {error} = await sb.storage.from("backups").remove(nomes.map(n => this.pasta() + "/" + n));if(error) throw erro(error)}
+  };
+
+  /* ---------- links de compartilhamento (tabela leitura_partilhas) ---------- */
+  if(sb) window.cadernoPartilha = {
+    async ler(token){
+      const {data, error} = await sb.rpc("ler_partilha", {t: token});
+      if(error) throw erro(error, /function|does not exist|schema cache/i.test(error.message) ? "sem_tabela" : "unavailable");
+      return data;
+    },
+    async listar(livroId){
+      const {data, error} = await sb.from("leitura_partilhas").select("token,opcoes,criado").eq("livro_id", livroId);
+      if(error) throw erro(error, /relation|does not exist|schema cache/i.test(error.message) ? "sem_tabela" : "unavailable");
+      return data || [];
+    },
+    async criar(livroId, opcoes){
+      const token = novoIdLocal() + novoIdLocal().slice(0, 4);
+      const {error} = await sb.from("leitura_partilhas").insert({token, owner: usuario.id, livro_id: livroId, opcoes});
+      if(error) throw erro(error, /relation|does not exist|schema cache/i.test(error.message) ? "sem_tabela" : "unavailable");
+      return token;
+    },
+    async alterar(token, opcoes){const {error} = await sb.from("leitura_partilhas").update({opcoes}).eq("token", token);if(error) throw erro(error)},
+    async apagar(token){const {error} = await sb.from("leitura_partilhas").delete().eq("token", token);if(error) throw erro(error)}
   };
 
   const downloads = {
@@ -646,6 +672,7 @@ const PASTA_BACKUP = "leitura";      // subpasta das cópias automáticas
   if(/[?&]v=\d+/.test(location.search)){try{history.replaceState(null, "", location.pathname + location.hash)}catch(e){}}
 
   async function verificarSessao(){
+    if(window.PARTILHA_TOKEN) return;      // página pública: sem login
     botaoRecarregar();
     if(!sb){telaLogin();return}
     const {data} = await sb.auth.getSession();
@@ -665,7 +692,7 @@ const MESES_LONGOS=["janeiro","fevereiro","março","abril","maio","junho","julho
 const DIAS_SEM=["domingo","segunda","terça","quarta","quinta","sexta","sábado"];
 const STATUS={lendo:"Lendo",quero:"Quero ler",pausado:"Pausado",lido:"Lido",abandonado:"Abandonado"};
 const ORD_ST={lendo:0,pausado:1,quero:2,lido:3,abandonado:4};
-const FORMATOS={fisico:"Livro físico",kindle:"Kindle",epub:"EPUB (lido aqui)",pdf:"PDF",audio:"Audiolivro",outro:"Outro"};
+const FORMATOS={fisico:"Livro físico",kindle:"Kindle",epub:"EPUB (lido aqui)",pdf:"PDF",docx:"Word",audio:"Audiolivro",outro:"Outro"};
 const TIPOS={citacao:"Citação",anotacao:"Anotação",personagem:"Personagem",resenha:"Resenha"};
 const TIPOS_PL={citacao:"Citações",anotacao:"Anotações",personagem:"Personagens",resenha:"Resenhas"};
 const COR_TIPO={citacao:"var(--accent)",anotacao:"#3b8fe0",personagem:"#2fb36b",resenha:"#d49a12"};
@@ -675,6 +702,8 @@ const DEFAULT_LEGENDA={amarelo:"Trecho bonito",verde:"Personagem",azul:"Mundo e 
 const CAPAS=["#7a3466","#34479c","#1c735b","#94661f","#a8231c","#1f6a85","#56702a","#64528a","#8a2f61","#3d4a5c"];
 const VIEWS=["hoje","estante","livro","caderno","numeros","ajustes"];
 const LS="leitura-";
+const NOME_ARQ={epub:"o EPUB",pdf:"o PDF",docx:"o arquivo Word"};
+const extDe=b=>(b&&b.arquivoTipo)||"epub";
 
 /* =====================================================================
    2. Estado
@@ -734,7 +763,7 @@ function confirmar(el,rotulo,acao){
 function abrirModal(html){$("modal-root").innerHTML='<div class="overlay" data-act="modal-fundo">'+html+'</div>';const f=$("modal-root").querySelector("[autofocus]");if(f)setTimeout(()=>f.focus(),30)}
 function fecharModal(){
   $("modal-root").innerHTML="";
-  if(S.pendente&&S.pendente.arquivoId&&S.assets){const id=S.pendente.arquivoId;S.assets.delete(id).catch(()=>{})}
+  if(S.pendente&&S.pendente.arquivoId&&S.assets){const p=S.pendente;S.assets.delete(p.arquivoId,p.arquivoTipo).catch(()=>{})}
   S.pendente=null;
 }
 const modalAberto=()=>!!$("modal-root").innerHTML;
@@ -890,12 +919,12 @@ function telaEstante(){
   const abas=["lendo","quero","lido","pausado","abandonado","todos"];
   const gens=[...new Set(S.livros.map(b=>b.genero).filter(Boolean))].sort((a,b)=>a.localeCompare(b,"pt"));
   const l=filtrarEstante();
-  let h='<section class="card"><div class="spread"><h2>Estante</h2><div class="row"><button class="btn sm" data-act="epub-importar"'+dis()+'>Importar EPUB</button><button class="btn sm primary" data-act="livro-novo"'+dis()+'>+ Livro</button></div></div>'
+  let h='<section class="card"><div class="spread"><h2>Estante</h2><div class="row"><button class="btn sm" data-act="epub-importar"'+dis()+'>Importar arquivo</button><button class="btn sm primary" data-act="livro-novo"'+dis()+'>+ Livro</button></div></div>'
    +'<div class="seg" role="group" aria-label="Situação">'+abas.map(a=>'<button data-act="est-aba" data-aba="'+a+'" aria-pressed="'+(f.aba===a)+'">'+(a==="todos"?"Todos":STATUS[a])+' <span class="muted small">'+conta(a)+'</span></button>').join("")+'</div>'
    +'<div class="filters"><input type="search" id="est-q" placeholder="Título, autor ou série" value="'+esc(f.q)+'" aria-label="Buscar na estante" style="flex:1;min-width:160px">'
    +'<select id="est-genero" aria-label="Gênero"><option value="todos">Todos os gêneros</option>'+gens.map(g=>'<option'+(f.genero===g?" selected":"")+'>'+esc(g)+'</option>').join("")+'</select>'
    +'<select id="est-ordem" aria-label="Ordem">'+[["padrao","Ordem padrão"],["titulo","Título"],["autor","Autor"],["recente","Mexidos por último"],["nota","Nota"]].map(([v,r])=>'<option value="'+v+'"'+(f.ordem===v?" selected":"")+'>'+r+'</option>').join("")+'</select></div></section>';
-  if(!l.length){h+='<div class="empty">'+(S.livros.length?"Nenhum livro aqui com esses filtros.":"A estante está vazia. Cadastre o primeiro livro em “+ Livro” ou importe um EPUB.")+'</div>';return h}
+  if(!l.length){h+='<div class="empty">'+(S.livros.length?"Nenhum livro aqui com esses filtros.":"A estante está vazia. Cadastre o primeiro livro em “+ Livro” ou importe um arquivo (EPUB, PDF ou Word).")+'</div>';return h}
   if(f.aba==="quero"&&f.ordem==="padrao"&&!f.q&&f.genero==="todos")h+='<p class="small muted">A fila segue a ordem abaixo. Abra um livro para mudar a posição.</p>';
   return h+'<div class="list">'+l.map(cartaoEstante).join("")+'</div>';
 }
@@ -926,10 +955,10 @@ function telaLivro(){
    +'<div><span class="small muted">Sua nota</span><div class="estrelas-edit" role="group" aria-label="Nota de 1 a 5">'+[1,2,3,4,5].map(i=>'<button data-act="estrela" data-id="'+b.id+'" data-n="'+i+'" class="'+((Number(b.nota)||0)>=i?"on":"")+'" aria-label="'+i+' estrela'+(i>1?"s":"")+'"'+dis()+'>★</button>').join("")+'</div></div></div></div>'
    +((st==="lendo"||st==="pausado"||pc)&&st!=="lido"?'<div class="prog" style="--c:'+corDe(b)+'"><div class="meter"><span style="width:'+pc+'%"></span></div><span class="hours">'+pc+'%</span></div><div class="small muted">'+esc(progressoTexto(b))+'</div>':'')
    +'<div class="row">'
-   +(b.arquivoId?'<button class="btn primary" data-act="ler" data-id="'+b.id+'"'+dis()+'>'+(Number(b.epubProg)>0.01&&st!=="lido"?"Continuar lendo":"Ler o EPUB")+'</button>':'<button class="btn" data-act="epub-anexar" data-id="'+b.id+'"'+dis()+'>Anexar EPUB</button>')
+   +(b.arquivoId?'<button class="btn primary" data-act="ler" data-id="'+b.id+'"'+dis()+'>'+(Number(b.epubProg)>0.01&&st!=="lido"?"Continuar lendo":"Ler "+NOME_ARQ[extDe(b)])+'</button>':'<button class="btn" data-act="epub-anexar" data-id="'+b.id+'"'+dis()+'>Anexar arquivo</button>')
    +(st==="quero"?'<button class="btn primary" data-act="comecar" data-id="'+b.id+'"'+dis()+'>Começar a ler</button>':'')
    +(st==="lendo"?'<button class="btn" data-act="pagina" data-id="'+b.id+'"'+dis()+'>Onde parei</button><button class="btn" data-act="tm-iniciar" data-id="'+b.id+'"'+dis()+(TM.livroId?" disabled":"")+'>⏱ Cronômetro</button>':'')
-   +'<button class="btn" data-act="livro-editar" data-id="'+b.id+'"'+dis()+'>Editar</button><button class="btn more" data-act="livro-menu" data-id="'+b.id+'" aria-label="Mais ações">⋯</button></div>'
+   +'<button class="btn" data-act="partilhar" data-id="'+b.id+'"'+dis()+'>Compartilhar</button><button class="btn" data-act="livro-editar" data-id="'+b.id+'"'+dis()+'>Editar</button><button class="btn more" data-act="livro-menu" data-id="'+b.id+'" aria-label="Mais ações">⋯</button></div>'
    +(ficha.length?'<dl class="ficha">'+ficha.map(([k,v])=>'<dt>'+k+'</dt><dd>'+esc(v)+'</dd>').join("")+'</dl>':'')
    +(b.sinopse?'<p class="small" style="white-space:pre-wrap">'+esc(b.sinopse)+'</p>':'')+'</section>';
   // resenha
@@ -946,7 +975,7 @@ function telaLivro(){
   // marcações do leitor
   if(b.arquivoId){
     const nm=(S.marcasCount||{})[b.id];
-    h+='<section class="card"><div class="sec-h"><h3>Marcações no leitor'+(nm!=null?' <span class="pill">'+nm+'</span>':'')+'</h3><button class="btn sm" data-act="ler" data-id="'+b.id+'" data-lateral="1"'+dis()+'>Ver no leitor</button></div><p class="small muted">Trechos marcados com cor dentro do EPUB. Toque numa marcação no leitor para virar citação do caderno.</p></section>';
+    h+='<section class="card"><div class="sec-h"><h3>Marcações no leitor'+(nm!=null?' <span class="pill">'+nm+'</span>':'')+'</h3><button class="btn sm" data-act="ler" data-id="'+b.id+'" data-lateral="1"'+dis()+'>Ver no leitor</button></div><p class="small muted">Trechos marcados com cor no leitor. Toque numa marcação no leitor para virar citação do caderno.</p></section>';
   }
   // sessões
   const ses=sessoesDo(b.id),tot=ses.reduce((s,x)=>s+(Number(x.minutos)||0),0),pg=ses.reduce((s,x)=>s+(Number(x.paginas)||0),0);
@@ -1019,14 +1048,14 @@ function telaAjustes(){
    +'<label class="f">Meta de livros para '+a+'<input type="number" id="aj-meta" min="0" max="999" value="'+(metaDoAno(a)||"")+'" placeholder="Ex.: 24" style="max-width:140px"></label>'
    +'<label class="f">Gêneros que aparecem no cadastro (um por linha)<textarea id="aj-generos" rows="7">'+esc(generos().join("\n"))+'</textarea></label>'
    +'<div class="row"><button class="btn primary sm" data-act="aj-salvar"'+dis()+'>Salvar</button></div></div></details>';
-  h+='<details class="sec" data-sec="cores"'+(ab==="cores"?" open":"")+'><summary>Cores das marcações no leitor</summary><div class="in"><p class="small muted">O que cada cor significa quando você marca um trecho num EPUB.</p>'
+  h+='<details class="sec" data-sec="cores"'+(ab==="cores"?" open":"")+'><summary>Cores das marcações no leitor</summary><div class="in"><p class="small muted">O que cada cor significa quando você marca um trecho no leitor.</p>'
    +Object.keys(CORES_AN).map(k=>'<label class="row small"><span class="dot" style="background:'+CORES_AN[k]+'"></span><input type="text" id="lg-'+k+'" value="'+esc(lg[k])+'" style="flex:1"></label>').join("")
    +'<div class="row"><button class="btn primary sm" data-act="lg-salvar"'+dis()+'>Salvar</button></div></div></details>';
   h+='<details class="sec" data-sec="kindle"'+(ab==="kindle"?" open":"")+'><summary>Importar destaques do Kindle</summary><div class="in">'
    +'<ul class="help"><li>Ligue o Kindle no computador pelo cabo USB.</li><li>Abra a pasta <strong>documents</strong> e copie o arquivo <strong>My Clippings.txt</strong> (em português pode aparecer como “Meus recortes”).</li><li>Toque em “Escolher arquivo” e selecione esse arquivo. Os destaques viram citações e as notas viram comentários.</li><li>Pode importar de novo quando quiser: o que já foi importado não se repete.</li></ul>'
    +'<div class="row"><button class="btn primary sm" data-act="kindle-escolher"'+dis()+'>Escolher arquivo</button></div></div></details>';
   h+='<details class="sec" data-sec="backup"'+(ab==="backup"?" open":"")+'><summary>Backup</summary><div class="in">'
-   +'<p class="small muted">O caderno guarda sozinho uma cópia por semana numa pasta privada do Supabase (mantém as 8 mais recentes). Baixe um arquivo de vez em quando para ter uma cópia fora da nuvem. Os arquivos EPUB não entram no backup.</p>'
+   +'<p class="small muted">O caderno guarda sozinho uma cópia por semana numa pasta privada do Supabase (mantém as 8 mais recentes). Baixe um arquivo de vez em quando para ter uma cópia fora da nuvem. Os arquivos dos livros (EPUB, PDF, Word) não entram no backup.</p>'
    +'<div class="row"><button class="btn sm primary" data-act="backup-baixar"'+dis()+'>Baixar backup (.json)</button><button class="btn sm" data-act="backup-restaurar"'+dis()+'>Restaurar backup…</button><button class="btn sm" data-act="nuvem-agora"'+dis()+(S.nuvemRodando?" disabled":"")+'>'+(S.nuvemRodando?"Guardando…":"Guardar cópia na nuvem agora")+'</button><button class="btn sm ghost" data-act="exportar-md"'+dis()+'>Exportar caderno (.md)</button></div>'
    +(S.nuvemErro?'<p class="small miss">Cópias na nuvem indisponíveis: '+esc(S.nuvemErro.slice(0,160))+'</p>':'')
    +(S.nuvemLista&&S.nuvemLista.length?'<div class="stack">'+S.nuvemLista.map(x=>'<div class="spread small" style="border-top:1px solid var(--line);padding-top:6px"><span>'+esc(x.criado?new Date(x.criado).toLocaleString("pt-BR",{dateStyle:"short",timeStyle:"short"}):x.nome)+'</span><span class="row"><button class="btn sm ghost" data-act="nuvem-baixar" data-nome="'+esc(x.nome)+'">Baixar</button><button class="btn sm ghost" data-act="nuvem-restaurar" data-nome="'+esc(x.nome)+'">Restaurar</button></span></div>').join("")+'</div>':(S.nuvemLista?'<p class="small muted">Nenhuma cópia na nuvem ainda.</p>':'<button class="btn sm ghost" data-act="nuvem-listar">Ver cópias na nuvem</button>'))
@@ -1040,7 +1069,7 @@ function telaAjustes(){
    ===================================================================== */
 function dialogoLivro(b,pre){
   const x={status:"quero",formato:"",...(pre||{}),...(b||{})},novo=!b;
-  if(novo&&pre&&pre.arquivoId)S.pendente={arquivoId:pre.arquivoId};
+  if(novo&&pre&&pre.arquivoId)S.pendente={arquivoId:pre.arquivoId,arquivoTipo:pre.arquivoTipo||"epub"};
   const gens=generos();
   abrirModal('<div class="dialog" role="dialog" aria-labelledby="lv-h"><h2 id="lv-h">'+(novo?"Novo livro":"Editar livro")+'</h2>'
    +'<label class="f">Título<input type="text" id="lv-titulo" value="'+esc(x.titulo||"")+'" autofocus></label>'
@@ -1079,8 +1108,9 @@ function menuLivro(id){
   const b=livro(id);if(!b)return;
   menu(b.titulo,[
     ["livro-editar","Editar dados",attr({id})],
-    b.arquivoId?["epub-trocar","Trocar o arquivo EPUB",attr({id})]:["epub-anexar","Anexar EPUB",attr({id})],
-    b.arquivoId&&["epub-remover","Remover o EPUB (mantém notas)",attr({id})],
+    b.arquivoId?["epub-trocar","Trocar o arquivo",attr({id})]:["epub-anexar","Anexar arquivo (EPUB, PDF ou Word)",attr({id})],
+    b.arquivoId&&["epub-remover","Remover o arquivo (mantém notas)",attr({id})],
+    ["partilhar","Compartilhar anotações",attr({id})],
     ["copiar-livro","Copiar citações e notas deste livro",attr({id})],
     ["releitura","Ler de novo (nova leitura)",attr({id})],
     ["livro-excluir","Excluir livro e notas",attr({id}),"danger"]
@@ -1091,7 +1121,7 @@ async function excluirLivro(id){
   for(const n of notasDo(id))await remove("notas/"+n.id).catch(()=>{});
   for(const x of sessoesDo(id))await remove("sessoes/"+x.id).catch(()=>{});
   await remove("marcas/"+id).catch(()=>{});
-  if(b.arquivoId&&S.assets)S.assets.delete(b.arquivoId).catch(()=>{});
+  if(b.arquivoId&&S.assets)S.assets.delete(b.arquivoId,extDe(b)).catch(()=>{});
   await remove("livros/"+id).catch(()=>{});
   location.hash="#estante";toast("Livro excluído.");
 }
@@ -1421,7 +1451,7 @@ function limparCapitulo(raiz,base){
       if(t==="A"){copiar(n,para);continue}
       if(!TAGS_OK.has(t)){copiar(n,para);if(/^(DIV|SECTION|ARTICLE|HEADER|MAIN|ASIDE|FOOTER)$/.test(t))para.appendChild(document.createTextNode("\n"));continue}
       const el=document.createElement(t.toLowerCase());
-      if(t==="IMG"){const s=n.getAttribute("src")||"";if(!s)continue;el.dataset.src=resolverCaminho(base,s);el.setAttribute("alt",n.getAttribute("alt")||"");para.appendChild(el);continue}
+      if(t==="IMG"){const s=n.getAttribute("src")||"";if(!s)continue;if(/^data:image\//i.test(s))el.setAttribute("src",s);else el.dataset.src=resolverCaminho(base,s);el.setAttribute("alt",n.getAttribute("alt")||"");para.appendChild(el);continue}
       copiar(n,el);para.appendChild(el);
     }
   };
@@ -1429,7 +1459,9 @@ function limparCapitulo(raiz,base){
   return out.innerHTML;
 }
 async function htmlDoCapitulo(i){
-  const c=R.ep.capitulos[i],f=arquivoNoZip(R.ep.zip,c.href);
+  const c=R.ep.capitulos[i];
+  if(c.html!=null)return c.html;
+  const f=arquivoNoZip(R.ep.zip,c.href);
   if(!f)return '<p class="muted">Este capítulo não foi encontrado no arquivo.</p>';
   const d=xml(await f.async("text"),"application/xhtml+xml"),body=d.body||porTag(d,"body")[0]||d.documentElement;
   const h=limparCapitulo(body,dirDe(c.href));
@@ -1437,6 +1469,7 @@ async function htmlDoCapitulo(i){
   return h;
 }
 async function hidratarImagens(raiz){
+  if(!R.ep||!R.ep.zip)return;
   for(const img of raiz.querySelectorAll("img[data-src]")){
     const p=img.dataset.src;
     if(!R.blobs.has(p)){const f=arquivoNoZip(R.ep.zip,p);R.blobs.set(p,f?URL.createObjectURL(await f.async("blob")):"")}
@@ -1466,12 +1499,9 @@ async function abrirLeitor(id,opc){
   fecharLeitor();
   toast("Abrindo o livro…",2500);
   let ep;
-  try{
-    let buf=EP.buf.get(b.arquivoId);
-    if(!buf){buf=await S.assets.baixar(b.arquivoId);EP.buf.clear();EP.buf.set(b.arquivoId,buf)}
-    ep=await abrirPacote(buf);
-  }catch(e){toast("Não foi possível abrir o EPUB: "+String(e&&e.message||e).slice(0,140),7000);return}
-  if(!ep.capitulos.length){toast("Esse EPUB não tem capítulos legíveis.");return}
+  try{ep=await obterPacote(b)}
+  catch(e){toast("Não foi possível abrir "+NOME_ARQ[extDe(b)]+": "+String(e&&e.message||e).slice(0,140),7000);return}
+  if(!ep.capitulos.length){toast("Esse arquivo não tem texto legível.");return}
   const pos=b.epubPos||{};
   Object.assign(R,{livroId:id,ep,cap:Math.min(Math.max(0,Number(pos.cap)||0),ep.capitulos.length-1),fracInicial:Number(pos.frac)||0,marcas:[],sel:null,blobs:new Map(),html:"",ultimoSalvo:Number(b.epubProg)||0});
   const lg=legenda();
@@ -1549,17 +1579,21 @@ function selecaoNoTexto(){
 }
 document.addEventListener("selectionchange",()=>{if(!R.livroId)return;const s=selecaoNoTexto();if(s)R.sel={...s,cap:R.cap,em:Date.now()}});
 function selecaoRecente(){const s=selecaoNoTexto();if(s)return {...s,cap:R.cap};return R.sel&&R.sel.cap===R.cap&&Date.now()-R.sel.em<60000?R.sel:null}
+/* PDF: página onde começa o trecho e texto sem as etiquetas "p. 12" */
+function paginaEm(pos){const c=$("mt-corpo");if(!c)return "";let pg="";for(const e of c.querySelectorAll(".pg-marca")){if(deslocamento(c,e,0)<=pos)pg=e.dataset.pg;else break}return pg}
+const semMarcasPg=t=>(R.livroId&&extDe(livro(R.livroId))==="pdf"?String(t).replace(/p\. \d{1,5}/g," "):String(t)).replace(/\s+/g," ").trim();
+function citacaoDaMarca(m){return {tipo:"citacao",livroId:R.livroId,texto:semMarcasPg(m.texto),...(m.pagina?{pagina:m.pagina}:{}),...(m.nota&&m.nota.trim()?{comentario:m.nota.trim()}:{}),capitulo:rotuloCap(m.cap),origem:"leitor",criado:agoraISO(),atualizado:agoraISO()}}
 function salvarMarcas(lista){return save("marcas/"+R.livroId,{livroId:R.livroId,marcas:lista,atualizado:agoraISO()})}
 function marcarTrecho(cor){
   const s=selecaoRecente();if(!s){toast("Selecione um trecho do texto e depois toque na cor.");return}
   const sob=R.marcas.filter(m=>m.cap===R.cap&&m.inicio<s.fim&&m.fim>s.inicio);
-  const lista=R.marcas.filter(m=>!sob.includes(m)).concat([{id:novoId("marcas"),cap:R.cap,cor,inicio:s.inicio,fim:s.fim,texto:s.texto,nota:sob.map(m=>m.nota).filter(Boolean).join("\n"),criado:agoraISO()}]);
+  const lista=R.marcas.filter(m=>!sob.includes(m)).concat([{id:novoId("marcas"),cap:R.cap,cor,inicio:s.inicio,fim:s.fim,texto:s.texto,...(paginaEm(s.inicio)?{pagina:paginaEm(s.inicio)}:{}),nota:sob.map(m=>m.nota).filter(Boolean).join("\n"),criado:agoraISO()}]);
   R.marcas=lista;R.sel=null;try{window.getSelection().removeAllRanges()}catch(e){}
   pintarMarcas();pintarLateral();salvarMarcas(lista).catch(()=>{});
 }
 function dialogoMarca(id){
   const m=R.marcas.find(x=>x.id===id);if(!m)return;const lg=legenda(),ja=m.notaId&&S.notas.some(n=>n.id===m.notaId);
-  abrirModal('<div class="dialog" role="dialog" aria-labelledby="mk-h"><h2 id="mk-h">Marcação</h2><blockquote class="cit">'+esc(m.texto)+'</blockquote>'
+  abrirModal('<div class="dialog" role="dialog" aria-labelledby="mk-h"><h2 id="mk-h">Marcação</h2><blockquote class="cit">'+esc(semMarcasPg(m.texto))+'</blockquote>'+(m.pagina?'<div class="small muted">p. '+esc(m.pagina)+'</div>':'')+''
    +'<div class="row" role="group" aria-label="Cor">'+Object.keys(CORES_AN).map(k=>'<button class="swl" data-act="mk-cor" data-cor="'+k+'" aria-pressed="'+(k===m.cor)+'"><span class="dot" style="background:'+CORES_AN[k]+'"></span>'+esc(lg[k])+'</button>').join("")+'</div>'
    +'<label class="f">Nota<textarea id="mk-nota" rows="3" placeholder="O que você pensou neste trecho">'+esc(m.nota||"")+'</textarea></label>'
    +(ja?'<p class="small muted">✓ Já está no caderno como citação.</p>':'<label class="row small"><input type="checkbox" id="mk-cit"> Guardar também no caderno como citação</label>')
@@ -1569,7 +1603,7 @@ function dialogoMarca(id){
 async function salvarMarca(id){
   const nota=val("mk-nota"),cit=$("mk-cit")&&$("mk-cit").checked;
   let notaId=null;
-  if(cit){notaId=novoId("notas");const m=R.marcas.find(x=>x.id===id);await save("notas/"+notaId,{tipo:"citacao",livroId:R.livroId,texto:m.texto.replace(/\s+/g," ").trim(),...(nota.trim()?{comentario:nota.trim()}:{}),capitulo:rotuloCap(m.cap),origem:"leitor",criado:agoraISO(),atualizado:agoraISO()}).catch(()=>{notaId=null})}
+  if(cit){notaId=novoId("notas");const m=R.marcas.find(x=>x.id===id);await save("notas/"+notaId,citacaoDaMarca({...m,nota})).catch(()=>{notaId=null})}
   const lista=R.marcas.map(m=>m.id===id?{...m,cor:R.corDialogo||m.cor,nota,...(notaId?{notaId}:{})}:m);
   R.marcas=lista;fecharModal();pintarMarcas();pintarLateral();salvarMarcas(lista).catch(()=>{});
   if(notaId)toast("Guardada no caderno.");
@@ -1598,46 +1632,359 @@ async function todasComoCitacoes(){
   for(const m of lista){
     if(!pend.find(p=>p.id===m.id))continue;
     const nid=novoId("notas");
-    try{await save("notas/"+nid,{tipo:"citacao",livroId:R.livroId,texto:m.texto.replace(/\s+/g," ").trim(),...(m.nota&&m.nota.trim()?{comentario:m.nota.trim()}:{}),capitulo:rotuloCap(m.cap),origem:"leitor",criado:agoraISO(),atualizado:agoraISO()});m.notaId=nid;n++}catch(e){break}
+    try{await save("notas/"+nid,citacaoDaMarca(m));m.notaId=nid;n++}catch(e){break}
   }
   R.marcas=lista;salvarMarcas(lista).catch(()=>{});pintarMarcas();toast(plural(n,"citação guardada","citações guardadas")+" no caderno.");
 }
 
-/* ---------- importar / anexar EPUB ---------- */
+/* =====================================================================
+   12. PDF e Word: viram capítulos de texto para o mesmo leitor
+   A conversão acontece uma vez, no aparelho, e fica guardada no próprio
+   navegador (IndexedDB) para abrir rápido nas próximas vezes.
+   ===================================================================== */
+const PDFJS_BASE="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/";
+const MAMMOTH_URL="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js";
+let pdfjsPronto=null,mammothPronto=null;
+function carregarPdfjs(){
+  if(!pdfjsPronto)pdfjsPronto=carregarScript(PDFJS_BASE+"pdf.min.js").then(()=>{const L=window.pdfjsLib||window["pdfjs-dist/build/pdf"];L.GlobalWorkerOptions.workerSrc=PDFJS_BASE+"pdf.worker.min.js";return L}).catch(e=>{pdfjsPronto=null;throw e});
+  return pdfjsPronto;
+}
+function carregarMammoth(){if(!mammothPronto)mammothPronto=carregarScript(MAMMOTH_URL).then(()=>window.mammoth).catch(e=>{mammothPronto=null;throw e});return mammothPronto}
+
+/* cache local das conversões */
+const CACHE_IDB={db:null};
+function idb(){
+  if(CACHE_IDB.db)return CACHE_IDB.db;
+  CACHE_IDB.db=new Promise((ok,falha)=>{try{const r=indexedDB.open("caderno-leitura",1);r.onupgradeneeded=()=>r.result.createObjectStore("conv");r.onsuccess=()=>ok(r.result);r.onerror=()=>falha(r.error)}catch(e){falha(e)}});
+  return CACHE_IDB.db;
+}
+async function cacheLer(k){try{const d=await idb();return await new Promise(ok=>{const q=d.transaction("conv").objectStore("conv").get(k);q.onsuccess=()=>ok(q.result||null);q.onerror=()=>ok(null)})}catch(e){return null}}
+async function cacheGravar(k,v){try{const d=await idb();await new Promise(ok=>{const t=d.transaction("conv","readwrite");t.objectStore("conv").put(v,k);t.oncomplete=ok;t.onerror=ok})}catch(e){}}
+
+/* --- PDF: texto por página → parágrafos e títulos (mesma lógica do Caderno de Estudos) --- */
+function linhasDaPagina(tc,n){
+  const itens=tc.items.filter(x=>x.str&&x.str.trim()).map(x=>({s:x.str,x:x.transform[4],y:x.transform[5],h:Math.hypot(x.transform[2],x.transform[3])||10,w:x.width||0}));
+  const vistos=new Set(),unicos=[];
+  for(const it of itens){const k=it.s.trim()+"|"+Math.round(it.x/2)+"|"+Math.round(it.y/2);if(vistos.has(k))continue;vistos.add(k);unicos.push(it)}
+  unicos.sort((a,b)=>b.y-a.y);
+  const grupos=[];
+  for(const it of unicos){const g=grupos.find(g=>Math.abs(g.y-it.y)<Math.max(g.h,it.h)*0.5);if(g){g.itens.push(it);g.h=Math.max(g.h,it.h)}else grupos.push({y:it.y,h:it.h,itens:[it]})}
+  const segs=[],porGrupo=[];
+  for(const g of grupos){
+    g.itens.sort((a,b)=>a.x-b.x||b.w-a.w);
+    let seg=null,x1=-1e9;const meus=[];
+    for(const it of g.itens){
+      const fim=it.x+it.w,tol=it.h*0.3;let s=it.s;
+      if(it.w>0&&it.x<x1-tol){
+        if(fim<=x1+tol)continue;
+        const frac=(fim-x1)/it.w;s=it.s.slice(Math.max(0,Math.round(it.s.length*(1-frac))));
+        if(s.trim().length<2)continue;
+        seg.t+=s;seg.x1=x1=fim;continue;
+      }
+      if(!seg||it.x-x1>Math.max(it.h,g.h)*1.2){seg={t:"",y:g.y,x0:it.x,x1:fim,h:g.h,p:n};meus.push(seg)}
+      seg.t+=(seg.t&&it.x-x1>it.h*0.15&&!/\s$/.test(seg.t)&&!/^\s/.test(s)?" ":"")+s;seg.x1=x1=Math.max(x1,fim);
+    }
+    const ok=meus.filter(s=>s.t.trim());segs.push(...ok);porGrupo.push(ok);
+  }
+  let corte=null;
+  if(segs.length>=10){
+    const L=Math.min(...segs.map(s=>s.x0)),Rr=Math.max(...segs.map(s=>s.x1)),w=Rr-L;let melhor=null;
+    for(let x=L+w*0.3;x<=L+w*0.7;x+=1){
+      let cruz=0,esq=0,dir=0;
+      for(const s of segs){if(s.x1<=x)esq++;else if(s.x0>=x)dir++;else cruz++}
+      if(esq>=Math.max(4,segs.length*0.2)&&dir>=Math.max(4,segs.length*0.2)&&(!melhor||cruz<melhor.cruz))melhor={x,cruz};
+    }
+    if(melhor&&melhor.cruz<=segs.length*0.25)corte=melhor.x;
+  }
+  if(corte===null)return porGrupo.filter(a=>a.length).map(a=>({t:a.map(s=>s.t).join(" "),y:a[0].y,x0:a[0].x0,x1:a[a.length-1].x1,h:a[0].h,p:n}));
+  const esqMin=Math.min(...segs.filter(s=>s.x1<=corte).map(s=>s.x0)),dirMin=Math.min(...segs.filter(s=>s.x0>=corte).map(s=>s.x0)),desl=dirMin-esqMin;
+  const linhas=[];let E=[],D=[];
+  const soltar=()=>{linhas.push(...E,...D.map(s=>({...s,x0:s.x0-desl,x1:s.x1-desl})));E=[];D=[]};
+  for(const s of segs){if(s.x1<=corte)E.push(s);else if(s.x0>=corte)D.push(s);else{soltar();linhas.push(s)}}
+  soltar();
+  return linhas;
+}
+async function extrairTextoDoPdf(buf,aoAvancar){
+  const L=await carregarPdfjs(),pdf=await L.getDocument({data:new Uint8Array(buf)}).promise,N=pdf.numPages,paginas=[];
+  let meta={};try{const m=await pdf.getMetadata();meta={titulo:(m.info&&m.info.Title)||"",autor:(m.info&&m.info.Author)||""}}catch(e){}
+  for(let n=1;n<=N;n++){
+    const pg=await pdf.getPage(n),tc=await pg.getTextContent();
+    const linhas=linhasDaPagina(tc,n);
+    linhas.forEach(l=>{l.t=l.t.replace(/\s+/g," ").trim();l.h=Math.round(l.h*2)/2});
+    paginas.push({n,linhas:linhas.filter(l=>l.t)});
+    try{pg.cleanup()}catch(e){}
+    if(aoAvancar)aoAvancar(n,N);
+    if(n%8===0)await new Promise(r=>setTimeout(r,0));
+  }
+  try{pdf.destroy()}catch(e){}
+  return {paginas,N,meta};
+}
+function montarHtmlDoTexto({paginas,N}){
+  const todas=paginas.flatMap(p=>p.linhas),chars=todas.reduce((s,l)=>s+l.t.length,0);
+  if(chars<Math.max(300,N*60))return {html:"",chars,escaneado:true};
+  // tamanho do corpo do texto (títulos grandes nunca são tratados como cabeçalho repetido)
+  const pesos0={};paginas.forEach(p=>p.linhas.forEach(l=>{pesos0[l.h]=(pesos0[l.h]||0)+l.t.length}));
+  const corpo0=Number(Object.keys(pesos0).sort((a,b)=>pesos0[b]-pesos0[a])[0])||10;
+  const nr=t=>t.toLowerCase().replace(/\d+/g,"#").replace(/\s+/g," ").trim(),cont={};
+  paginas.forEach(p=>{const ls=p.linhas.slice().sort((a,b)=>b.y-a.y),bordas=[...ls.slice(0,2),...ls.slice(-2)];new Set(bordas.map(l=>nr(l.t))).forEach(k=>{cont[k]=(cont[k]||0)+1})});
+  const limite=Math.max(3,Math.ceil(N*0.3));
+  paginas.forEach(p=>{const ls=p.linhas.slice().sort((a,b)=>b.y-a.y),bordas=new Set([...ls.slice(0,2),...ls.slice(-2)]);
+    p.linhas=p.linhas.filter(l=>!(bordas.has(l)&&((cont[nr(l.t)]>=limite&&l.h<corpo0*1.15)||/^[\divxlc]{1,6}$/i.test(l.t)||/^(p(á|a)g(ina)?\.?\s*)?\d{1,4}(\s*(de|\/)\s*\d{1,4})?$/i.test(l.t))))});
+  const pesos={};paginas.forEach(p=>p.linhas.forEach(l=>{pesos[l.h]=(pesos[l.h]||0)+l.t.length}));
+  const corpo=Number(Object.keys(pesos).sort((a,b)=>pesos[b]-pesos[a])[0])||10;
+  const gaps=[];paginas.forEach(p=>{for(let i=1;i<p.linhas.length;i++){const a=p.linhas[i-1],b=p.linhas[i];if(Math.abs(a.h-corpo)<0.6&&Math.abs(b.h-corpo)<0.6){const g=a.y-b.y;if(g>0&&g<corpo*4)gaps.push(g)}}});
+  gaps.sort((a,b)=>a-b);const passo=gaps.length?gaps[Math.floor(gaps.length/2)]:corpo*1.3;
+  const out=[],notas=[];let par=null,cab=null,ultimo=null;
+  const soltarNotas=()=>{while(notas.length)out.push('<p class="nota-rodape">'+notas.shift()+'</p>')};
+  const fecharPar=()=>{if(par){out.push('<p>'+par.html+'</p>');par=null}soltarNotas()};
+  const fecharCab=()=>{if(cab){out.push('<'+cab.tag+'>'+cab.html+'</'+cab.tag+'>');cab=null}};
+  const juntar=(html,t)=>/[-‐]$/.test(html)&&/^[a-zà-ú]/.test(t)?html.replace(/[-‐]$/,"")+esc(t):html+(html?" ":"")+esc(t);
+  paginas.forEach(p=>{
+    if(!p.linhas.length)return;
+    const xs={};p.linhas.forEach(l=>{if(Math.abs(l.h-corpo)<0.6){const k=Math.round(l.x0/3)*3;xs[k]=(xs[k]||0)+1}});
+    const margem=Number(Object.keys(xs).sort((a,b)=>xs[b]-xs[a])[0])||Math.min(...p.linhas.map(l=>l.x0));
+    const largMax=Math.max(...p.linhas.filter(l=>Math.abs(l.h-corpo)<0.6).map(l=>l.x1-l.x0),1);
+    const marca='<span class="pg-marca" data-pg="'+p.n+'">p. '+p.n+'</span>';
+    let primeira=true;
+    const notasPag=[];let nt="";p.linhas.filter(l=>l.h<=corpo*0.85).forEach(l=>{if(/^\d{1,3}[\s.)]/.test(l.t)&&nt){notasPag.push(nt);nt=""}nt=juntar(nt,l.t)});if(nt)notasPag.push(nt);
+    p.linhas.filter(l=>l.h>corpo*0.85).forEach(l=>{
+      const titulo=l.h>=corpo*1.2&&l.t.length<160;
+      if(titulo){
+        fecharPar();
+        const tag=l.h>=corpo*1.6?"h2":"h3";
+        if(cab&&cab.tag===tag&&ultimo&&ultimo.p===l.p&&ultimo.y-l.y<l.h*2.2)cab.html=juntar(cab.html,l.t);
+        else{fecharCab();cab={tag,html:(primeira?marca:"")+esc(l.t)}}
+      }else{
+        fecharCab();
+        const ant=ultimo&&!ultimo.titulo?ultimo:null;
+        let novo=!par;
+        if(!novo&&ant){
+          const mesmaPag=ant.p===l.p,gap=mesmaPag?ant.y-l.y:0;
+          if(mesmaPag&&gap>passo*1.45)novo=true;
+          else if(l.x0>margem+corpo*0.9&&l.x0<margem+corpo*6)novo=true;
+          else if(/[.!?:;"”)]$/.test(ant.t)&&(ant.x1-ant.x0)<largMax*0.8)novo=true;
+        }
+        let t=l.t;
+        if(novo){fecharPar();par={html:primeira?marca:""}}
+        else if(primeira){
+          if(/[-‐]$/.test(par.html)&&/^[a-zà-ú]/.test(t)){const m=t.match(/^\S+/)[0];par.html=par.html.replace(/[-‐]$/,"")+esc(m);t=t.slice(m.length).trim()}
+          par.html+=" "+marca;
+        }
+        if(t)par.html=juntar(par.html.replace(/\s+$/,""),t);
+      }
+      primeira=false;ultimo={...l,titulo};
+    });
+    notas.push(...notasPag);
+  });
+  fecharPar();fecharCab();soltarNotas();
+  return {html:out.join("\n"),chars,escaneado:false};
+}
+
+/* --- HTML longo → capítulos (pelos títulos; sem títulos, em partes de tamanho parecido) --- */
+function dividirEmCapitulos(html){
+  const d=document.createElement("div");d.innerHTML=html;
+  const els=[...d.children],nivel=els.some(e=>e.tagName==="H1")?"H1":els.some(e=>e.tagName==="H2")?"H2":null;
+  const caps=[];let cur=null;
+  const novo=titulo=>{cur={titulo,partes:[],tam:0};caps.push(cur)};
+  for(const e of els){
+    const tam=(e.textContent||"").length;
+    if(!cur)novo("");
+    else if(nivel&&e.tagName===nivel&&cur.tam>600)novo("");
+    else if(cur.tam>45000&&/^(P|H\d)$/.test(e.tagName))novo("");
+    if(!cur.titulo&&nivel&&e.tagName===nivel){const c=e.cloneNode(true);c.querySelectorAll(".pg-marca").forEach(x=>x.remove());cur.titulo=(c.textContent||"").replace(/\s+/g," ").trim().slice(0,80)}
+    cur.partes.push(e.outerHTML);cur.tam+=tam;
+  }
+  return caps.map((c,i)=>{
+    const h=c.partes.join("\n");let t=c.titulo;
+    if(!t){const pgs=[...h.matchAll(/data-pg="(\d+)"/g)].map(m=>m[1]);t=pgs.length?"Páginas "+pgs[0]+(pgs.length>1?"–"+pgs[pgs.length-1]:""):"Parte "+(i+1)}
+    return {titulo:t,html:h};
+  });
+}
+async function converterPdf(buf){
+  const t=await extrairTextoDoPdf(buf,(n,N)=>{if(n%20===0||n===N)toast("Lendo o PDF… página "+n+" de "+N,2500)});
+  const r=montarHtmlDoTexto(t);
+  if(r.escaneado)throw new Error("esse PDF é só imagem (escaneado), sem texto para ler aqui");
+  return {titulo:t.meta.titulo||"",autor:t.meta.autor||"",paginas:t.N,capitulos:dividirEmCapitulos(r.html)};
+}
+async function converterDocx(buf){
+  const mammoth=await carregarMammoth();
+  const r=await mammoth.convertToHtml({arrayBuffer:buf});
+  const d=document.createElement("div");d.innerHTML=r.value;
+  const html=limparCapitulo(d,"");
+  if(!(d.textContent||"").trim())throw new Error("o arquivo Word está vazio");
+  let meta={titulo:"",autor:""};
+  try{const JSZip=await carregarJszip(),z=await JSZip.loadAsync(buf),f=z.file("docProps/core.xml");if(f){const x=xml(await f.async("text"));const g=t=>{const e=porTag(x,t)[0];return e?e.textContent.trim():""};meta={titulo:g("title"),autor:g("creator")}}}catch(e){}
+  return {...meta,capitulos:dividirEmCapitulos(html)};
+}
+/* pacote pronto para o leitor, de qualquer tipo */
+async function obterPacote(b){
+  const ext=extDe(b),k=ext+":"+b.arquivoId;
+  if(ext==="epub"){
+    let buf=EP.buf.get(b.arquivoId);
+    if(!buf){buf=await S.assets.baixar(b.arquivoId,"epub");EP.buf.clear();EP.buf.set(b.arquivoId,buf)}
+    return abrirPacote(buf);
+  }
+  const guardado=EP.conv&&EP.conv.k===k?EP.conv.v:await cacheLer(k);
+  if(guardado&&guardado.capitulos){EP.conv={k,v:guardado};return guardado}
+  const buf=await S.assets.baixar(b.arquivoId,ext);
+  const v=ext==="pdf"?await converterPdf(buf):await converterDocx(buf);
+  EP.conv={k,v};cacheGravar(k,v);
+  return v;
+}
+
+/* ---------- importar / anexar arquivo (EPUB, PDF ou Word) ---------- */
 function pedirEpub(alvo){S.epubAlvo=alvo;const i=$("epub-input");i.value="";i.click()}
+function tipoDoArquivo(file){
+  const n=String(file.name||"").toLowerCase();
+  if(/\.epub$/.test(n)||file.type==="application/epub+zip")return "epub";
+  if(/\.pdf$/.test(n)||file.type==="application/pdf")return "pdf";
+  if(/\.docx$/.test(n)||/wordprocessingml/.test(file.type))return "docx";
+  if(/\.doc$/.test(n))return "doc";
+  return "";
+}
 async function receberEpub(file){
   const alvo=S.epubAlvo||{};S.epubAlvo=null;if(!file)return;
-  if(!/\.epub$/i.test(file.name)&&file.type!=="application/epub+zip"){toast("Escolha um arquivo .epub.");return}
+  const ext=tipoDoArquivo(file);
+  if(ext==="doc"){toast("Arquivos .doc antigos não abrem. No Word, use Salvar como › .docx e importe de novo.",7000);return}
+  if(!ext){toast("Escolha um arquivo EPUB, PDF ou Word (.docx).");return}
   if(file.size>50*1048576){toast("O arquivo passa de 50 MB.");return}
   if(!S.assets){toast("Sem acesso aos arquivos agora.");return}
-  toast("Lendo o EPUB…",4000);
-  let meta={titulo:"",autor:""};
-  try{const buf=await file.arrayBuffer();const ep=await abrirPacote(buf);meta={titulo:ep.titulo,autor:ep.autor};EP.pronto=buf}catch(e){toast("Esse arquivo não abriu como EPUB: "+String(e&&e.message||e).slice(0,120),7000);return}
+  toast(ext==="epub"?"Lendo o EPUB…":ext==="pdf"?"Lendo o PDF…":"Lendo o arquivo Word…",4000);
+  const nomeBase=String(file.name||"").replace(/\.[^.]+$/,"").replace(/[_]+/g," ").trim();
+  let meta={titulo:"",autor:""},conv=null,buf=null;
+  try{
+    buf=await file.arrayBuffer();
+    if(ext==="epub"){const ep=await abrirPacote(buf);meta={titulo:ep.titulo,autor:ep.autor}}
+    else{conv=ext==="pdf"?await converterPdf(buf):await converterDocx(buf);meta={titulo:conv.titulo,autor:conv.autor}}
+  }catch(e){toast("Esse arquivo não abriu: "+String(e&&e.message||e).slice(0,140),8000);return}
+  if(!meta.titulo||/^(untitled|sem t[íi]tulo|documento\d*|microsoft word)/i.test(meta.titulo))meta.titulo=nomeBase;
   toast("Enviando o arquivo…",6000);
   let up;
-  try{up=await S.assets.upload(file)}catch(e){
-    toast(e&&e.code==="sem_pasta"?"Falta criar a pasta dos livros no Supabase: rode o arquivo supabase-leitura.sql (veja o README).":e&&e.code==="too_large"?"Arquivo grande demais para a pasta.":"Não foi possível enviar: "+String(e&&e.message||e).slice(0,120),9000);return;
+  try{up=await S.assets.upload(file,ext)}catch(e){
+    toast(e&&(e.code==="sem_pasta"||e.code==="tipo_recusado")?"Falta liberar a pasta dos livros no Supabase: rode o arquivo leitura/supabase-leitura.sql (veja o README).":e&&e.code==="too_large"?"Arquivo grande demais para a pasta.":"Não foi possível enviar: "+String(e&&e.message||e).slice(0,120),9000);return;
   }
-  if(EP.pronto){EP.buf.clear();EP.buf.set(up.id,EP.pronto);EP.pronto=null}
+  if(ext==="epub"){EP.buf.clear();EP.buf.set(up.id,buf)}
+  else{const k=ext+":"+up.id;EP.conv={k,v:conv};cacheGravar(k,conv)}
+  const extras={arquivoId:up.id,arquivoTipo:ext,epubPos:{cap:0,frac:0},epubProg:0,...(conv&&conv.paginas?{}:{})};
   if(alvo.livroId){
     const b=livro(alvo.livroId);if(!b)return;
-    const antigo=b.arquivoId;
-    await save("livros/"+b.id,{...strip(b),arquivoId:up.id,formato:"epub",epubPos:{cap:0,frac:0},epubProg:0,atualizado:agoraISO()}).catch(()=>{});
-    if(antigo&&antigo!==up.id)S.assets.delete(antigo).catch(()=>{});
-    toast("EPUB anexado. Toque em “Ler” para abrir.");
+    const antigo=b.arquivoId,antigoExt=extDe(b);
+    const n={...strip(b),...extras,atualizado:agoraISO()};if(!n.formato||["epub","pdf","docx"].includes(n.formato))n.formato=ext;if(!n.paginas&&conv&&conv.paginas)n.paginas=conv.paginas;
+    await save("livros/"+b.id,n).catch(()=>{});
+    if(antigo&&antigo!==up.id)S.assets.delete(antigo,antigoExt).catch(()=>{});
+    toast("Arquivo anexado. Toque em “Ler” para abrir.");
     return;
   }
   const ach=meta.titulo&&acharLivro(meta.titulo);
   if(ach&&!ach.arquivoId){
-    await save("livros/"+ach.id,{...strip(ach),arquivoId:up.id,formato:"epub",atualizado:agoraISO()}).catch(()=>{});
-    toast("“"+ach.titulo+"” já estava na estante: o EPUB foi anexado a ele.",5000);location.hash="#livro/"+ach.id;return;
+    await save("livros/"+ach.id,{...strip(ach),...extras,formato:ach.formato||ext,...(!ach.paginas&&conv&&conv.paginas?{paginas:conv.paginas}:{}),atualizado:agoraISO()}).catch(()=>{});
+    toast("“"+ach.titulo+"” já estava na estante: o arquivo foi anexado a ele.",5000);location.hash="#livro/"+ach.id;return;
   }
-  dialogoLivro(null,{arquivoId:up.id,titulo:meta.titulo,autor:meta.autor,formato:"epub",status:"quero"});
+  dialogoLivro(null,{arquivoId:up.id,arquivoTipo:ext,titulo:meta.titulo,autor:meta.autor,formato:ext,status:"quero",...(conv&&conv.paginas?{paginas:conv.paginas}:{})});
 }
 async function removerEpub(id){
   const b=livro(id);if(!b||!b.arquivoId)return;
-  const a=b.arquivoId,n={...strip(b),atualizado:agoraISO()};delete n.arquivoId;delete n.epubPos;
-  await save("livros/"+id,n).catch(()=>{});S.assets&&S.assets.delete(a).catch(()=>{});toast("Arquivo removido. As notas continuam.");
+  const a=b.arquivoId,ext=extDe(b),n={...strip(b),atualizado:agoraISO()};delete n.arquivoId;delete n.arquivoTipo;delete n.epubPos;
+  await save("livros/"+id,n).catch(()=>{});S.assets&&S.assets.delete(a,ext).catch(()=>{});toast("Arquivo removido. As notas continuam.");
+}
+</script>
+<script>
+"use strict";
+/* =====================================================================
+   15. Compartilhar as anotações de um livro
+   Cada link mostra um livro só, para leitura, sem login. Ele lê os dados
+   ao vivo (o que você anotar depois aparece) e pode ser desligado.
+   ===================================================================== */
+const TIPOS_PARTILHA=["citacao","personagem","anotacao","resenha"];
+const linkPartilha=t=>location.origin+location.pathname+"?ler="+t;
+function opcoesPartilhaDoDialogo(){
+  return {tipos:TIPOS_PARTILHA.filter(t=>$("pt-"+t)&&$("pt-"+t).checked),nota:!!($("pt-nota")&&$("pt-nota").checked)};
+}
+async function dialogoPartilha(id){
+  const b=livro(id);if(!b)return;
+  const conta=t=>notasDo(id,t).length;
+  const marcar=(t,padrao)=>'<label class="row small"><input type="checkbox" id="pt-'+t+'"'+(padrao?" checked":"")+'> '+(t==="nota"?"Minha nota ("+(b.nota?"★".repeat(b.nota):"sem nota")+")":TIPOS_PL[t]+' <span class="muted">('+conta(t)+')</span>')+'</label>';
+  abrirModal('<div class="dialog" role="dialog" aria-labelledby="pt-h"><h2 id="pt-h">Compartilhar anotações</h2><p class="small muted">'+esc(b.titulo)+'</p>'
+   +'<fieldset><legend class="small muted">O que a pessoa vai ver</legend>'+TIPOS_PARTILHA.map(t=>marcar(t,conta(t)>0)).join("")+marcar("nota",!!b.nota)+'</fieldset>'
+   +'<div id="pt-links" class="stack"><p class="small muted">Procurando links já criados…</p></div>'
+   +'<div class="row" style="justify-content:space-between"><button class="btn ghost" data-act="pt-texto" data-id="'+id+'">Enviar como texto</button><div class="row"><button class="btn ghost" data-act="modal-fechar">Fechar</button><button class="btn primary" data-act="pt-criar" data-id="'+id+'">Criar link</button></div></div>'
+   +'<p class="small muted">Quem tiver o link vê só o que estiver marcado acima, deste livro, sem poder editar. O que você anotar depois aparece no link. Ele funciona até você tocar em “Desligar”.</p></div>');
+  pintarLinksPartilha(id);
+}
+async function pintarLinksPartilha(id){
+  const el=$("pt-links");if(!el)return;
+  if(!window.cadernoPartilha){el.innerHTML='<p class="small miss">Compartilhamento indisponível agora.</p>';return}
+  try{
+    const l=await window.cadernoPartilha.listar(id);S.ptLinks=l;
+    if(!$("pt-links"))return;
+    el.innerHTML=l.length?'<div class="small muted">Links ativos</div>'+l.map(x=>{const tp=((x.opcoes||{}).tipos||[]).map(t=>TIPOS_PL[t]).filter(Boolean).join(", ")||"nada";
+      return '<div class="kd-livro"><div class="small" style="word-break:break-all">'+esc(linkPartilha(x.token))+'</div><div class="small muted">Mostra: '+esc(tp)+((x.opcoes||{}).nota?", nota":"")+' · criado em '+esc(new Date(x.criado).toLocaleDateString("pt-BR"))+'</div>'
+       +'<div class="row"><button class="btn sm primary" data-act="pt-enviar" data-token="'+esc(x.token)+'">Enviar link</button><button class="btn sm" data-act="pt-copiar" data-token="'+esc(x.token)+'">Copiar</button><button class="btn sm" data-act="pt-atualizar" data-token="'+esc(x.token)+'" title="Passa a mostrar o que está marcado acima">Usar as opções acima</button><button class="btn sm danger" data-act="pt-desligar" data-token="'+esc(x.token)+'" data-id="'+id+'">Desligar</button></div></div>'}).join("")
+      :'<p class="small muted">Nenhum link criado para este livro ainda.</p>';
+  }catch(e){
+    el.innerHTML=e&&e.code==="sem_tabela"?'<p class="small miss">Falta preparar o Supabase para links: rode de novo o arquivo leitura/supabase-leitura.sql (veja o README). Enquanto isso, use “Enviar como texto”.</p>':'<p class="small miss">Não foi possível ver os links agora.</p>';
+  }
+}
+async function enviarLink(url,titulo){
+  if(navigator.share){try{await navigator.share({title:titulo,text:"Minhas anotações de "+titulo,url});return}catch(e){if(e&&e.name==="AbortError")return}}
+  copy(url);
+}
+function textoParaEnviar(id,op){
+  const b=livro(id);if(!b)return "";
+  let t="📖 "+b.titulo+(b.autor?" — "+b.autor:"")+"\n"+(op.nota&&b.nota?"Minha nota: "+"★".repeat(b.nota)+"\n":"");
+  for(const tipo of ["resenha","citacao","personagem","anotacao"]){
+    if(!op.tipos.includes(tipo))continue;
+    const l=notasDo(id,tipo).sort((x,y)=>(Number(x.pagina)||1e9)-(Number(y.pagina)||1e9));if(!l.length)continue;
+    t+="\n"+TIPOS_PL[tipo].toUpperCase()+"\n\n"+l.map(n=>tipo==="citacao"?"“"+String(n.texto||"").trim()+"”"+(n.pagina?" (p. "+n.pagina+")":"")+(n.comentario?"\n→ "+n.comentario:""):tipo==="personagem"?"• "+(n.titulo||"")+": "+String(n.texto||"").trim():(n.titulo?n.titulo+"\n":"")+String(n.texto||"").trim()).join("\n\n")+"\n";
+  }
+  return t.trim();
+}
+const ACOES_PARTILHA={
+  "partilhar":el=>{fecharModal();dialogoPartilha(el.dataset.id)},
+  "pt-criar":async el=>{
+    const op=opcoesPartilhaDoDialogo();if(!op.tipos.length&&!op.nota)return toast("Marque pelo menos uma coisa para mostrar.");
+    el.disabled=true;
+    try{const tk=await window.cadernoPartilha.criar(el.dataset.id,op);await pintarLinksPartilha(el.dataset.id);const b=livro(el.dataset.id);enviarLink(linkPartilha(tk),b?b.titulo:"Livro")}
+    catch(e){toast(e&&e.code==="sem_tabela"?"Falta preparar o Supabase: rode de novo o arquivo leitura/supabase-leitura.sql.":"Não foi possível criar o link agora.",7000)}
+    el.disabled=false;
+  },
+  "pt-enviar":el=>{const b=livro(S.livroAberto);enviarLink(linkPartilha(el.dataset.token),b?b.titulo:"Livro")},
+  "pt-copiar":el=>copy(linkPartilha(el.dataset.token)),
+  "pt-atualizar":async el=>{const op=opcoesPartilhaDoDialogo();try{await window.cadernoPartilha.alterar(el.dataset.token,op);await pintarLinksPartilha(S.livroAberto);toast("O link passa a mostrar o que está marcado.")}catch(e){toast("Não foi possível alterar o link.")}},
+  "pt-desligar":el=>confirmar(el,"Confirmar",async()=>{try{await window.cadernoPartilha.apagar(el.dataset.token);await pintarLinksPartilha(el.dataset.id);toast("Link desligado: ele não abre mais.")}catch(e){toast("Não foi possível desligar agora.")}}),
+  "pt-texto":async el=>{
+    const op=opcoesPartilhaDoDialogo(),txt=textoParaEnviar(el.dataset.id,op),b=livro(el.dataset.id);
+    if(!txt)return;
+    if(navigator.share){try{await navigator.share({title:b?b.titulo:"Anotações",text:txt});return}catch(e){if(e&&e.name==="AbortError")return}}
+    copy(txt);
+  }
+};
+
+/* ---------- a página pública (quem recebe o link) ---------- */
+async function iniciarPartilha(){
+  document.title="Anotações compartilhadas";
+  const nav=document.querySelector("nav.tabs");if(nav)nav.remove();
+  const side=document.querySelector("header.top .side");if(side)side.remove();
+  const h1=document.querySelector("header.top h1");if(h1)h1.textContent="Caderno de Leitura";
+  main.innerHTML='<p class="muted">Abrindo…</p>';
+  let d=null;
+  try{if(!window.cadernoPartilha)throw new Error("sem conexão");d=await window.cadernoPartilha.ler(window.PARTILHA_TOKEN)}catch(e){main.innerHTML='<div class="empty">Não foi possível abrir agora. Verifique a internet e recarregue a página.</div>';return}
+  if(!d||!d.livro){main.innerHTML='<div class="empty">Este link não existe mais. Quem compartilhou pode ter desligado.</div>';return}
+  const b=d.livro,notas=(d.notas||[]).filter(n=>n&&n.tipo);
+  const lv={...b,id:"_"};
+  document.title=(b.titulo||"Livro")+" · anotações";
+  let h='<section class="card" style="border-top:4px solid '+corDe(lv)+'"><div class="livro-top">'+capa(lv,true)+'<div class="stack" style="flex:1;min-width:0"><div class="small muted">Anotações compartilhadas</div><h2 style="font-size:24px">'+esc(b.titulo||"")+'</h2><div class="muted">'+esc(b.autor||"")+(b.serie?' · '+esc(b.serie):'')+'</div>'+(b.nota?'<div>'+estrelas(b.nota)+'</div>':'')+'</div></div></section>';
+  const ord=(x,y)=>(Number(x.pagina)||1e9)-(Number(y.pagina)||1e9)||String(x.criado||"").localeCompare(String(y.criado||""));
+  for(const tipo of ["resenha","citacao","personagem","anotacao"]){
+    const l=notas.filter(n=>n.tipo===tipo).sort(ord);if(!l.length)continue;
+    h+='<section class="card"><h3>'+TIPOS_PL[tipo]+' <span class="pill">'+l.length+'</span></h3><div class="feed">'
+     +l.map(n=>tipo==="resenha"?'<div class="preview" style="min-height:0">'+md(n.texto)+'</div>'
+       :tipo==="citacao"?'<div class="stack" style="gap:6px;--c:'+corDe(lv)+'"><blockquote class="cit">'+esc(n.texto||"")+'</blockquote>'+(n.comentario?'<span class="cit-com">'+esc(n.comentario)+'</span>':'')+((n.pagina||n.capitulo)?'<span class="cit-meta">'+[n.pagina?"p. "+esc(n.pagina):"",n.capitulo?esc(n.capitulo):""].filter(Boolean).join(" · ")+'</span>':'')+'</div>'
+       :'<div class="nota-card" style="cursor:default;--c:'+COR_TIPO[tipo]+'">'+(n.titulo?'<span class="tt">'+esc(n.titulo)+'</span>':'')+(n.pagina?'<span class="sub">p. '+esc(n.pagina)+'</span>':'')+'<div class="small" style="white-space:pre-wrap">'+esc(n.texto||"")+'</div></div>').join("")+'</div></section>';
+  }
+  if(!notas.length)h+='<div class="empty">Ainda não há anotações para mostrar aqui.</div>';
+  h+='<p class="small muted" style="text-align:center">Feito com o Caderno de Leitura</p>';
+  main.innerHTML=h;
 }
 </script>
 <script>
@@ -1690,6 +2037,7 @@ function irPara(hash){if(location.hash!=="#"+hash)location.hash="#"+hash;else re
    13. Ações (cliques)
    ===================================================================== */
 const ACOES={
+  ...ACOES_PARTILHA,
   "modal-fundo":(el,e)=>{if(e.target===el)fecharModal()},
   "modal-fechar":()=>fecharModal(),
   "ir-busca":(el,e)=>{e.preventDefault();S.cad.q="";irPara("caderno");setTimeout(()=>{const q=$("cad-q");if(q)q.focus()},60)},
@@ -1793,6 +2141,7 @@ window.addEventListener("pagehide",()=>{if(leitorAberto())try{salvarPosicao(true
    14. Início
    ===================================================================== */
 async function iniciar(){
+  if(window.PARTILHA_TOKEN){iniciarPartilha();return}
   render();
   let db=null;
   try{db=window.caderno&&typeof window.caderno.use==="function"?await window.caderno.use("db"):null}catch(e){db=null}
