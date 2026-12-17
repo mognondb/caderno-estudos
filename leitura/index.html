@@ -1525,7 +1525,7 @@ async function abrirLeitor(id,opc){
 }
 function pintarSeletorCap(){
   const s=$("rd-cap");if(!s)return;const n=R.ep.capitulos.length;
-  s.innerHTML=R.ep.capitulos.map((c,i)=>'<option value="'+i+'"'+(i===R.cap?" selected":"")+'>'+esc((i+1)+". "+rotuloCap(i))+'</option>').join("");
+  s.innerHTML=R.ep.capitulos.map((c,i)=>'<option value="'+i+'"'+(i===R.cap?" selected":"")+'>'+esc((c.num||(i+1))+". "+rotuloCap(i))+'</option>').join("");
   const nav=$("rd-nav");if(!nav)return;
   nav.innerHTML='<button class="btn" data-act="rd-cap" data-dir="-1"'+(R.cap>0?"":" disabled")+'>‹ Anterior</button><span class="small muted">'+(R.cap+1)+' de '+n+'</span>'
    +(R.cap<n-1?'<button class="btn primary" data-act="rd-cap" data-dir="1">Próximo ›</button>':R.publico?'<span class="pill soft">Fim</span>':(livro(R.livroId)||{}).status==="lido"?'<span class="pill soft">✓ Livro lido</span>':'<button class="btn primary" data-act="terminei" data-id="'+R.livroId+'">✓ Terminei o livro</button>');
@@ -1657,7 +1657,7 @@ function carregarMammoth(){if(!mammothPronto)mammothPronto=carregarScript(MAMMOT
 
 /* cache local das conversões */
 const CACHE_IDB={db:null};
-const CONV_V="v2:";   // muda quando a conversão melhora, para reconverter o que já foi aberto
+const CONV_V="v3:";   // muda quando a conversão melhora, para reconverter o que já foi aberto
 function idb(){
   if(CACHE_IDB.db)return CACHE_IDB.db;
   CACHE_IDB.db=new Promise((ok,falha)=>{try{const r=indexedDB.open("caderno-leitura",1);r.onupgradeneeded=()=>r.result.createObjectStore("conv");r.onsuccess=()=>ok(r.result);r.onerror=()=>falha(r.error)}catch(e){falha(e)}});
@@ -1800,6 +1800,21 @@ function pareceTitulo(e){
 }
 function dividirEmCapitulos(html){
   const d=document.createElement("div");d.innerHTML=html;
+  // Word: títulos de capítulo feitos como lista numerada ("1. Sobre…", "2. Sobre…").
+  // O conversor transforma cada um numa lista separada, que recomeçaria do 1; aqui viram títulos com a numeração certa.
+  const unicos=[...d.children].filter(e=>/^(OL|UL)$/.test(e.tagName)&&e.children.length===1&&!e.querySelector("ol,ul,p,table"));
+  const textoDe=e=>(e.textContent||"").replace(/\s+/g," ").trim();
+  const negrito=e=>{const t=textoDe(e),f=[...e.querySelectorAll("strong,b")].map(x=>x.textContent).join("").replace(/\s+/g," ").trim();return t&&f===t};
+  const candidatos=unicos.filter(e=>textoDe(e).length<=120);
+  if(candidatos.length>=3||candidatos.some(negrito)){
+    let n=0;
+    for(const e of candidatos){
+      if(!(candidatos.length>=3||negrito(e)))continue;
+      n++;   // item vazio também conta, como no Word
+      if(!textoDe(e)){e.remove();continue}const h=document.createElement("h2");h.dataset.cap="1";h.dataset.num=e.tagName==="OL"?String(n):"";
+      h.innerHTML=(e.tagName==="OL"?'<span class="cap-num">'+n+'.</span> ':"")+e.firstElementChild.innerHTML;e.replaceWith(h);
+    }
+  }
   for(const e of [...d.children]){if(pareceTitulo(e)){const h=document.createElement("h2");h.innerHTML=e.innerHTML;h.dataset.cap="1";e.replaceWith(h)}}
   const temCap=!!d.querySelector('[data-cap="1"]'),temH1=!!d.querySelector(":scope > h1");
   if(temCap&&temH1){for(const h of [...d.querySelectorAll(":scope > h1")]){const n=document.createElement("h2");n.innerHTML=h.innerHTML;h.replaceWith(n)}}
@@ -1811,7 +1826,7 @@ function dividirEmCapitulos(html){
     if(!cur)novo("");
     else if(nivel&&e.tagName===nivel&&cur.partes.length)novo("");
     else if(cur.tam>45000&&/^(P|H\d)$/.test(e.tagName))novo("");
-    if(!cur.titulo&&nivel&&e.tagName===nivel){const c=e.cloneNode(true);c.querySelectorAll(".pg-marca").forEach(x=>x.remove());cur.titulo=(c.textContent||"").replace(/\s+/g," ").trim().slice(0,80)}
+    if(!cur.titulo&&nivel&&e.tagName===nivel){const c=e.cloneNode(true);c.querySelectorAll(".pg-marca,.cap-num").forEach(x=>x.remove());if(e.dataset.num)cur.num=e.dataset.num;cur.titulo=(c.textContent||"").replace(/\s+/g," ").trim().slice(0,80)}
     cur.partes.push(e.outerHTML);cur.tam+=tam;
   }
   // pedaços muito curtos (folha de rosto, "PARTE I" sozinho) juntam-se ao capítulo seguinte
@@ -1825,7 +1840,7 @@ function dividirEmCapitulos(html){
   return caps.map((c,i)=>{
     const h=c.partes.join("\n");let t=c.titulo;
     if(!t){const pgs=[...h.matchAll(/data-pg="(\d+)"/g)].map(m=>m[1]);t=pgs.length?"Páginas "+pgs[0]+(pgs.length>1?"–"+pgs[pgs.length-1]:""):"Parte "+(i+1)}
-    return {titulo:t,html:h};
+    return c.num?{titulo:t,html:h,num:c.num}:{titulo:t,html:h};
   });
 }
 async function converterPdf(buf){
