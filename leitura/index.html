@@ -421,7 +421,7 @@ mark.mt-m.pisca{outline:3px solid var(--accent)}
 <header class="top">
   <div class="top-in">
     <div class="brand">
-      <h1>Caderno de Leitura</h1>
+      <h1 style="display:flex;align-items:center;gap:8px"><img src="favicon.svg" alt="" width="28" height="28" style="border-radius:7px">Caderno de Leitura</h1>
       <div class="side"><span id="brand-sub"></span><a class="btn sm ghost" href="#caderno" data-act="ir-busca">Buscar</a></div>
     </div>
     <nav class="tabs" aria-label="Seções">
@@ -2001,7 +2001,7 @@ async function iniciarPartilha(){
   document.title="Anotações compartilhadas";
   const nav=document.querySelector("nav.tabs");if(nav)nav.remove();
   const side=document.querySelector("header.top .side");if(side)side.remove();
-  const h1=document.querySelector("header.top h1");if(h1)h1.textContent="Caderno de Leitura";
+
   main.innerHTML='<p class="muted">Abrindo…</p>';
   let d=null;
   try{if(!window.cadernoPartilha)throw new Error("sem conexão");d=await window.cadernoPartilha.ler(window.PARTILHA_TOKEN)}catch(e){main.innerHTML='<div class="empty">Não foi possível abrir agora. Verifique a internet e recarregue a página.</div>';return}
