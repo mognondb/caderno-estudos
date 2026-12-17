@@ -1518,8 +1518,9 @@ async function abrirLeitor(id,opc){
   aplicarFonte();
   const sc=$("rd-scroll");
   sc.addEventListener("scroll",()=>{clearTimeout(R.tScroll);R.tScroll=setTimeout(()=>salvarPosicao(false),1500)},{passive:true});
-  if(S.db)R.unsub=S.db.doc("marcas/"+id).onSnapshot(s=>{if(R.livroId!==id)return;R.marcas=(s.exists&&s.data().marcas)||[];S.marcasCount=S.marcasCount||{};S.marcasCount[id]=R.marcas.length;pintarMarcas();pintarLateral()},()=>{});
+  if(S.db)R.unsub=S.db.doc("marcas/"+id).onSnapshot(s=>{if(R.livroId!==id)return;R.marcas=(s.exists&&s.data().marcas)||[];S.marcasCount=S.marcasCount||{};S.marcasCount[id]=R.marcas.length;pintarMarcas();pintarLateral();if(R.html)relocarMarcas()},()=>{});
   await irCapitulo(R.cap,R.fracInicial);
+  relocarMarcas();
   if(R.fracInicial>0.01||R.cap>0)toast("Continuando de onde você parou.");
   if(opc&&opc.lateral){const s=$("mt-side");if(s){s.hidden=false;pintarLateral()}}
 }
@@ -1571,6 +1572,31 @@ function pintarMarcas(){
     envolver(c,ini,fim,()=>{const el=document.createElement("mark");el.className="mt-m";el.dataset.act="mt-marca";el.dataset.id=m.id;el.style.setProperty("--m",CORES_AN[m.cor]||CORES_AN.amarelo);if(m.nota||m.notaId)el.classList.add("com-nota");return el});
   });
   hidratarImagens(c).catch(()=>{});
+}
+/* Marcações que não batem com o texto do capítulo (porque a divisão em capítulos mudou)
+   são procuradas pelo próprio trecho em todo o livro e voltam ao lugar certo. */
+async function textoDoCapitulo(i){
+  R.textos=R.textos||{};
+  if(R.textos[i]==null){const h=R.ep.capitulos[i].html!=null?R.ep.capitulos[i].html:await htmlDoCapitulo(i);const d=document.createElement("div");d.innerHTML=h;R.textos[i]=d.textContent}
+  return R.textos[i];
+}
+async function relocarMarcas(){
+  if(!R.ep||!R.marcas.length||R.relocando)return;
+  R.relocando=true;const id=R.livroId;let mudou=false;
+  try{
+    const n=R.ep.capitulos.length,lista=R.marcas.map(m=>({...m}));
+    for(const m of lista){
+      if(!m.texto)continue;
+      const cap=Number(m.cap)||0;
+      if(cap<n){const t=await textoDoCapitulo(cap);if(t.slice(m.inicio,m.fim)===m.texto||t.indexOf(m.texto)>=0)continue}
+      for(let i=0;i<n;i++){
+        const t=await textoDoCapitulo(i),k=t.indexOf(m.texto);
+        if(k>=0){m.cap=i;m.inicio=k;m.fim=k+m.texto.length;mudou=true;break}
+      }
+      if(R.livroId!==id)return;
+    }
+    if(mudou&&R.livroId===id){R.marcas=lista;pintarMarcas();pintarLateral();if(!R.publico)salvarMarcas(lista).catch(()=>{});toast("Marcações reposicionadas nos capítulos certos.")}
+  }finally{R.relocando=false}
 }
 function selecaoNoTexto(){
   const c=$("mt-corpo"),s=window.getSelection();
@@ -2033,6 +2059,7 @@ async function abrirLeitorPublico(){
   document.body.classList.add("reading");aplicarFonte();
   $("rd-scroll").addEventListener("scroll",()=>{clearTimeout(R.tScroll);R.tScroll=setTimeout(()=>salvarPosicao(false),1500)},{passive:true});
   await irCapitulo(R.cap,R.fracInicial);
+  relocarMarcas();
 }
 
 /* ---------- a página pública (quem recebe o link) ---------- */
