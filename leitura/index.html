@@ -630,7 +630,8 @@ window.PARTILHA_TOKEN = (new URLSearchParams(location.search).get("ler") || "").
       return token;
     },
     async alterar(token, opcoes){const {error} = await sb.from("leitura_partilhas").update({opcoes}).eq("token", token);if(error) throw erro(error)},
-    async apagar(token){const {error} = await sb.from("leitura_partilhas").delete().eq("token", token);if(error) throw erro(error)}
+    async apagar(token){const {error} = await sb.from("leitura_partilhas").delete().eq("token", token);if(error) throw erro(error)},
+    async baixarArquivo(caminho){const {data, error} = await sb.storage.from(BUCKET_LIVROS).download(caminho);if(error) throw erro(error);return await data.arrayBuffer()}
   };
 
   const downloads = {
@@ -1527,7 +1528,7 @@ function pintarSeletorCap(){
   s.innerHTML=R.ep.capitulos.map((c,i)=>'<option value="'+i+'"'+(i===R.cap?" selected":"")+'>'+esc((i+1)+". "+rotuloCap(i))+'</option>').join("");
   const nav=$("rd-nav");if(!nav)return;
   nav.innerHTML='<button class="btn" data-act="rd-cap" data-dir="-1"'+(R.cap>0?"":" disabled")+'>‹ Anterior</button><span class="small muted">'+(R.cap+1)+' de '+n+'</span>'
-   +(R.cap<n-1?'<button class="btn primary" data-act="rd-cap" data-dir="1">Próximo ›</button>':(livro(R.livroId)||{}).status==="lido"?'<span class="pill soft">✓ Livro lido</span>':'<button class="btn primary" data-act="terminei" data-id="'+R.livroId+'">✓ Terminei o livro</button>');
+   +(R.cap<n-1?'<button class="btn primary" data-act="rd-cap" data-dir="1">Próximo ›</button>':R.publico?'<span class="pill soft">Fim</span>':(livro(R.livroId)||{}).status==="lido"?'<span class="pill soft">✓ Livro lido</span>':'<button class="btn primary" data-act="terminei" data-id="'+R.livroId+'">✓ Terminei o livro</button>');
 }
 async function irCapitulo(i,frac){
   if(i<0||i>=R.ep.capitulos.length)return;
@@ -1539,6 +1540,7 @@ async function irCapitulo(i,frac){
 }
 function fracCap(){const sc=$("rd-scroll");if(!sc)return 0;const max=sc.scrollHeight-sc.clientHeight;return max<=0?1:Math.min(1,sc.scrollTop/max)}
 function salvarPosicao(fechando){
+  if(R.publico){if(R.ep)gravarLS("pub-"+window.PARTILHA_TOKEN,{cap:R.cap,frac:Math.round(fracCap()*1000)/1000});return}
   const b=livro(R.livroId);if(!b||!R.ep)return;
   const n=R.ep.capitulos.length,frac=Math.round(fracCap()*1000)/1000,prog=Math.round(Math.min(1,(R.cap+frac)/n)*1000)/1000;
   const pos=b.epubPos||{};
@@ -1581,10 +1583,11 @@ document.addEventListener("selectionchange",()=>{if(!R.livroId)return;const s=se
 function selecaoRecente(){const s=selecaoNoTexto();if(s)return {...s,cap:R.cap};return R.sel&&R.sel.cap===R.cap&&Date.now()-R.sel.em<60000?R.sel:null}
 /* PDF: página onde começa o trecho e texto sem as etiquetas "p. 12" */
 function paginaEm(pos){const c=$("mt-corpo");if(!c)return "";let pg="";for(const e of c.querySelectorAll(".pg-marca")){if(deslocamento(c,e,0)<=pos)pg=e.dataset.pg;else break}return pg}
-const semMarcasPg=t=>(R.livroId&&extDe(livro(R.livroId))==="pdf"?String(t).replace(/p\. \d{1,5}/g," "):String(t)).replace(/\s+/g," ").trim();
+const semMarcasPg=t=>(R.livroId&&(R.ext||extDe(livro(R.livroId)))==="pdf"?String(t).replace(/p\. \d{1,5}/g," "):String(t)).replace(/\s+/g," ").trim();
 function citacaoDaMarca(m){return {tipo:"citacao",livroId:R.livroId,texto:semMarcasPg(m.texto),...(m.pagina?{pagina:m.pagina}:{}),...(m.nota&&m.nota.trim()?{comentario:m.nota.trim()}:{}),capitulo:rotuloCap(m.cap),origem:"leitor",criado:agoraISO(),atualizado:agoraISO()}}
 function salvarMarcas(lista){return save("marcas/"+R.livroId,{livroId:R.livroId,marcas:lista,atualizado:agoraISO()})}
 function marcarTrecho(cor){
+  if(R.publico)return;
   const s=selecaoRecente();if(!s){toast("Selecione um trecho do texto e depois toque na cor.");return}
   const sob=R.marcas.filter(m=>m.cap===R.cap&&m.inicio<s.fim&&m.fim>s.inicio);
   const lista=R.marcas.filter(m=>!sob.includes(m)).concat([{id:novoId("marcas"),cap:R.cap,cor,inicio:s.inicio,fim:s.fim,texto:s.texto,...(paginaEm(s.inicio)?{pagina:paginaEm(s.inicio)}:{}),nota:sob.map(m=>m.nota).filter(Boolean).join("\n"),criado:agoraISO()}]);
@@ -1592,7 +1595,8 @@ function marcarTrecho(cor){
   pintarMarcas();pintarLateral();salvarMarcas(lista).catch(()=>{});
 }
 function dialogoMarca(id){
-  const m=R.marcas.find(x=>x.id===id);if(!m)return;const lg=legenda(),ja=m.notaId&&S.notas.some(n=>n.id===m.notaId);
+  const m=R.marcas.find(x=>x.id===id);if(!m)return;
+  if(R.publico){const lg=legenda();return abrirModal('<div class="dialog" role="dialog" aria-label="Marcação"><div class="row small"><span class="dot" style="background:'+CORES_AN[m.cor]+'"></span>'+esc(lg[m.cor]||"")+(m.pagina?' · p. '+esc(m.pagina):'')+'</div><blockquote class="cit">'+esc(semMarcasPg(m.texto))+'</blockquote>'+(m.nota?'<p style="white-space:pre-wrap">'+esc(m.nota)+'</p>':'<p class="small muted">Sem nota neste trecho.</p>')+'<div class="row" style="justify-content:flex-end"><button class="btn" data-act="modal-fechar">Fechar</button></div></div>')}const lg=legenda(),ja=m.notaId&&S.notas.some(n=>n.id===m.notaId);
   abrirModal('<div class="dialog" role="dialog" aria-labelledby="mk-h"><h2 id="mk-h">Marcação</h2><blockquote class="cit">'+esc(semMarcasPg(m.texto))+'</blockquote>'+(m.pagina?'<div class="small muted">p. '+esc(m.pagina)+'</div>':'')+''
    +'<div class="row" role="group" aria-label="Cor">'+Object.keys(CORES_AN).map(k=>'<button class="swl" data-act="mk-cor" data-cor="'+k+'" aria-pressed="'+(k===m.cor)+'"><span class="dot" style="background:'+CORES_AN[k]+'"></span>'+esc(lg[k])+'</button>').join("")+'</div>'
    +'<label class="f">Nota<textarea id="mk-nota" rows="3" placeholder="O que você pensou neste trecho">'+esc(m.nota||"")+'</textarea></label>'
@@ -1617,7 +1621,7 @@ function pintarLateral(){
     h+='<button class="item" style="--c:'+CORES_AN[m.cor]+'" data-act="mt-ir" data-id="'+m.id+'"><span class="sub">'+esc(lg[m.cor]||"")+'</span><span class="tt" style="font-weight:400">'+esc(m.texto.length>160?m.texto.slice(0,160)+"…":m.texto)+'</span>'+(m.nota?'<span class="sub">'+esc(m.nota)+'</span>':'')+'</button>';
   }
   el.innerHTML='<div class="spread"><strong>Marcações</strong><button class="btn sm ghost" data-act="mt-lateral">Fechar</button></div>'+(h||'<p class="small muted">Nenhuma marcação ainda.</p>')
-   +(l.length?'<button class="btn sm" data-act="mt-todas-citacoes">Guardar todas no caderno</button>':'');
+   +(l.length&&!R.publico?'<button class="btn sm" data-act="mt-todas-citacoes">Guardar todas no caderno</button>':'');
 }
 async function irParaMarca(id){
   const m=R.marcas.find(x=>x.id===id);if(!m)return;
@@ -1898,14 +1902,16 @@ async function removerEpub(id){
 const TIPOS_PARTILHA=["citacao","personagem","anotacao","resenha"];
 const linkPartilha=t=>location.origin+location.pathname+"?ler="+t;
 function opcoesPartilhaDoDialogo(){
-  return {tipos:TIPOS_PARTILHA.filter(t=>$("pt-"+t)&&$("pt-"+t).checked),nota:!!($("pt-nota")&&$("pt-nota").checked)};
+  return {tipos:TIPOS_PARTILHA.filter(t=>$("pt-"+t)&&$("pt-"+t).checked),nota:!!($("pt-nota")&&$("pt-nota").checked),texto:!!($("pt-texto-livro")&&$("pt-texto-livro").checked)};
 }
 async function dialogoPartilha(id){
   const b=livro(id);if(!b)return;
   const conta=t=>notasDo(id,t).length;
   const marcar=(t,padrao)=>'<label class="row small"><input type="checkbox" id="pt-'+t+'"'+(padrao?" checked":"")+'> '+(t==="nota"?"Minha nota ("+(b.nota?"★".repeat(b.nota):"sem nota")+")":TIPOS_PL[t]+' <span class="muted">('+conta(t)+')</span>')+'</label>';
   abrirModal('<div class="dialog" role="dialog" aria-labelledby="pt-h"><h2 id="pt-h">Compartilhar anotações</h2><p class="small muted">'+esc(b.titulo)+'</p>'
-   +'<fieldset><legend class="small muted">O que a pessoa vai ver</legend>'+TIPOS_PARTILHA.map(t=>marcar(t,conta(t)>0)).join("")+marcar("nota",!!b.nota)+'</fieldset>'
+   +'<fieldset><legend class="small muted">O que a pessoa vai ver</legend>'
+   +(b.arquivoId?'<label class="row small" style="align-items:flex-start"><input type="checkbox" id="pt-texto-livro" checked style="margin-top:3px"> <span style="flex:1;min-width:0"><strong>O livro inteiro no leitor, com as minhas marcações e notas</strong><br><span class="muted">A pessoa lê o texto como você vê: trechos coloridos e, tocando neles, as suas notas.</span></span></label>':'')
+   +TIPOS_PARTILHA.map(t=>marcar(t,conta(t)>0)).join("")+marcar("nota",!!b.nota)+'</fieldset>'
    +'<div id="pt-links" class="stack"><p class="small muted">Procurando links já criados…</p></div>'
    +'<div class="row" style="justify-content:space-between"><button class="btn ghost" data-act="pt-texto" data-id="'+id+'">Enviar como texto</button><div class="row"><button class="btn ghost" data-act="modal-fechar">Fechar</button><button class="btn primary" data-act="pt-criar" data-id="'+id+'">Criar link</button></div></div>'
    +'<p class="small muted">Quem tiver o link vê só o que estiver marcado acima, deste livro, sem poder editar. O que você anotar depois aparece no link. Ele funciona até você tocar em “Desligar”.</p></div>');
@@ -1917,7 +1923,7 @@ async function pintarLinksPartilha(id){
   try{
     const l=await window.cadernoPartilha.listar(id);S.ptLinks=l;
     if(!$("pt-links"))return;
-    el.innerHTML=l.length?'<div class="small muted">Links ativos</div>'+l.map(x=>{const tp=((x.opcoes||{}).tipos||[]).map(t=>TIPOS_PL[t]).filter(Boolean).join(", ")||"nada";
+    el.innerHTML=l.length?'<div class="small muted">Links ativos</div>'+l.map(x=>{const tp=[(x.opcoes||{}).texto?"livro com marcações":"",...((x.opcoes||{}).tipos||[]).map(t=>TIPOS_PL[t])].filter(Boolean).join(", ")||"nada";
       return '<div class="kd-livro"><div class="small" style="word-break:break-all">'+esc(linkPartilha(x.token))+'</div><div class="small muted">Mostra: '+esc(tp)+((x.opcoes||{}).nota?", nota":"")+' · criado em '+esc(new Date(x.criado).toLocaleDateString("pt-BR"))+'</div>'
        +'<div class="row"><button class="btn sm primary" data-act="pt-enviar" data-token="'+esc(x.token)+'">Enviar link</button><button class="btn sm" data-act="pt-copiar" data-token="'+esc(x.token)+'">Copiar</button><button class="btn sm" data-act="pt-atualizar" data-token="'+esc(x.token)+'" title="Passa a mostrar o que está marcado acima">Usar as opções acima</button><button class="btn sm danger" data-act="pt-desligar" data-token="'+esc(x.token)+'" data-id="'+id+'">Desligar</button></div></div>'}).join("")
       :'<p class="small muted">Nenhum link criado para este livro ainda.</p>';
@@ -1940,9 +1946,10 @@ function textoParaEnviar(id,op){
   return t.trim();
 }
 const ACOES_PARTILHA={
+  "pub-ler":()=>{abrirLeitorPublico().catch(()=>{})},
   "partilhar":el=>{fecharModal();dialogoPartilha(el.dataset.id)},
   "pt-criar":async el=>{
-    const op=opcoesPartilhaDoDialogo();if(!op.tipos.length&&!op.nota)return toast("Marque pelo menos uma coisa para mostrar.");
+    const op=opcoesPartilhaDoDialogo();if(!op.tipos.length&&!op.nota&&!op.texto)return toast("Marque pelo menos uma coisa para mostrar.");
     el.disabled=true;
     try{const tk=await window.cadernoPartilha.criar(el.dataset.id,op);await pintarLinksPartilha(el.dataset.id);const b=livro(el.dataset.id);enviarLink(linkPartilha(tk),b?b.titulo:"Livro")}
     catch(e){toast(e&&e.code==="sem_tabela"?"Falta preparar o Supabase: rode de novo o arquivo leitura/supabase-leitura.sql.":"Não foi possível criar o link agora.",7000)}
@@ -1960,6 +1967,35 @@ const ACOES_PARTILHA={
   }
 };
 
+/* ---------- leitor só de leitura para quem recebeu o link ---------- */
+async function pacotePublico(d){
+  const ext=d.arquivoTipo||"epub",id=String(d.arquivo).split("/").pop().replace(/\.[^.]+$/,""),k=ext+":"+id;
+  if(ext!=="epub"){const g=await cacheLer(k);if(g&&g.capitulos)return g}
+  const buf=await window.cadernoPartilha.baixarArquivo(d.arquivo);
+  if(ext==="epub")return abrirPacote(buf);
+  const v=ext==="pdf"?await converterPdf(buf):await converterDocx(buf);cacheGravar(k,v);return v;
+}
+async function abrirLeitorPublico(){
+  const d=S.partilha;if(!d||!d.arquivo)return;
+  fecharLeitor();toast("Abrindo o livro…",3000);
+  let ep;
+  try{ep=await pacotePublico(d)}catch(e){toast("Não foi possível abrir o livro agora. Se o problema continuar, peça um novo link.",7000);return}
+  if(!ep.capitulos.length){toast("Esse arquivo não tem texto legível.");return}
+  const pos=lerLS("pub-"+window.PARTILHA_TOKEN,{})||{};
+  Object.assign(R,{livroId:"_pub",publico:true,ext:d.arquivoTipo||"epub",ep,cap:Math.min(Math.max(0,Number(pos.cap)||0),ep.capitulos.length-1),fracInicial:Number(pos.frac)||0,marcas:d.marcas||[],sel:null,blobs:new Map(),html:""});
+  const lg=legenda(),usadas=[...new Set(R.marcas.map(m=>m.cor))].filter(k=>CORES_AN[k]);
+  $("reader-root").innerHTML='<div class="reader materia" role="dialog" aria-label="Leitor"><div class="rd-bar">'
+   +'<button class="btn sm" data-act="rd-fechar">‹ Voltar</button><span class="rd-title">'+esc((d.livro||{}).titulo||"")+'</span>'
+   +'<span class="rd-cap"><select id="rd-cap" aria-label="Capítulo"></select></span>'
+   +(usadas.length?'<span class="row small muted so-largo">'+usadas.map(k=>'<span class="row" style="gap:4px"><span class="dot" style="background:'+CORES_AN[k]+'"></span>'+esc(lg[k])+'</span>').join("")+'</span>':'')
+   +'<button class="btn sm" data-act="mt-lateral">Marcações</button><button class="btn sm" data-act="rd-fonte" data-dir="-1" aria-label="Letra menor">A−</button><button class="btn sm" data-act="rd-fonte" data-dir="1" aria-label="Letra maior">A+</button></div>'
+   +'<div class="rd-body"><div class="rd-scroll" id="rd-scroll"><article class="mt-texto mt-livro" id="rd-artigo"><div id="mt-corpo"></div><div id="rd-nav" class="rd-nav"></div>'
+   +'<p class="small muted mt-dica">Os trechos coloridos foram marcados por quem compartilhou. Toque num deles para ver a nota.</p></article></div><aside class="rd-side" id="mt-side" hidden></aside></div></div>';
+  document.body.classList.add("reading");aplicarFonte();
+  $("rd-scroll").addEventListener("scroll",()=>{clearTimeout(R.tScroll);R.tScroll=setTimeout(()=>salvarPosicao(false),1500)},{passive:true});
+  await irCapitulo(R.cap,R.fracInicial);
+}
+
 /* ---------- a página pública (quem recebe o link) ---------- */
 async function iniciarPartilha(){
   document.title="Anotações compartilhadas";
@@ -1971,9 +2007,11 @@ async function iniciarPartilha(){
   try{if(!window.cadernoPartilha)throw new Error("sem conexão");d=await window.cadernoPartilha.ler(window.PARTILHA_TOKEN)}catch(e){main.innerHTML='<div class="empty">Não foi possível abrir agora. Verifique a internet e recarregue a página.</div>';return}
   if(!d||!d.livro){main.innerHTML='<div class="empty">Este link não existe mais. Quem compartilhou pode ter desligado.</div>';return}
   const b=d.livro,notas=(d.notas||[]).filter(n=>n&&n.tipo);
+  S.cfg={legenda:d.legenda||{}};S.partilha=d;
   const lv={...b,id:"_"};
   document.title=(b.titulo||"Livro")+" · anotações";
-  let h='<section class="card" style="border-top:4px solid '+corDe(lv)+'"><div class="livro-top">'+capa(lv,true)+'<div class="stack" style="flex:1;min-width:0"><div class="small muted">Anotações compartilhadas</div><h2 style="font-size:24px">'+esc(b.titulo||"")+'</h2><div class="muted">'+esc(b.autor||"")+(b.serie?' · '+esc(b.serie):'')+'</div>'+(b.nota?'<div>'+estrelas(b.nota)+'</div>':'')+'</div></div></section>';
+  let h='<section class="card" style="border-top:4px solid '+corDe(lv)+'"><div class="livro-top">'+capa(lv,true)+'<div class="stack" style="flex:1;min-width:0"><div class="small muted">Anotações compartilhadas</div><h2 style="font-size:24px">'+esc(b.titulo||"")+'</h2><div class="muted">'+esc(b.autor||"")+(b.serie?' · '+esc(b.serie):'')+'</div>'+(b.nota?'<div>'+estrelas(b.nota)+'</div>':'')+'</div></div>'
+   +(d.arquivo?'<button class="btn primary" data-act="pub-ler">Ler o livro com as marcações'+(d.marcas&&d.marcas.length?' ('+d.marcas.length+')':'')+'</button>':'')+'</section>';
   const ord=(x,y)=>(Number(x.pagina)||1e9)-(Number(y.pagina)||1e9)||String(x.criado||"").localeCompare(String(y.criado||""));
   for(const tipo of ["resenha","citacao","personagem","anotacao"]){
     const l=notas.filter(n=>n.tipo===tipo).sort(ord);if(!l.length)continue;
@@ -1982,7 +2020,7 @@ async function iniciarPartilha(){
        :tipo==="citacao"?'<div class="stack" style="gap:6px;--c:'+corDe(lv)+'"><blockquote class="cit">'+esc(n.texto||"")+'</blockquote>'+(n.comentario?'<span class="cit-com">'+esc(n.comentario)+'</span>':'')+((n.pagina||n.capitulo)?'<span class="cit-meta">'+[n.pagina?"p. "+esc(n.pagina):"",n.capitulo?esc(n.capitulo):""].filter(Boolean).join(" · ")+'</span>':'')+'</div>'
        :'<div class="nota-card" style="cursor:default;--c:'+COR_TIPO[tipo]+'">'+(n.titulo?'<span class="tt">'+esc(n.titulo)+'</span>':'')+(n.pagina?'<span class="sub">p. '+esc(n.pagina)+'</span>':'')+'<div class="small" style="white-space:pre-wrap">'+esc(n.texto||"")+'</div></div>').join("")+'</div></section>';
   }
-  if(!notas.length)h+='<div class="empty">Ainda não há anotações para mostrar aqui.</div>';
+  if(!notas.length&&!d.arquivo)h+='<div class="empty">Ainda não há anotações para mostrar aqui.</div>';
   h+='<p class="small muted" style="text-align:center">Feito com o Caderno de Leitura</p>';
   main.innerHTML=h;
 }
@@ -2012,6 +2050,7 @@ function aviso(){
 }
 const TELAS={hoje:telaHoje,estante:telaEstante,livro:telaLivro,caderno:telaCaderno,numeros:telaNumeros,ajustes:telaAjustes};
 function render(){
+  if(window.PARTILHA_TOKEN)return;
   lerHash();
   document.querySelectorAll("nav.tabs a").forEach(a=>a.setAttribute("aria-current",(a.dataset.view===S.view||(S.view==="livro"&&a.dataset.view==="estante"))?"page":"false"));
   const k=lidosNoAno(new Date().getFullYear()).length,m=metaDoAno(new Date().getFullYear());

@@ -28,6 +28,8 @@ BOM SABER
   anotações, resenha, sua nota) e manda o link. Quem recebe vê só aquele livro, sem login e sem poder editar.
   O link acompanha o que você anotar depois e para de funcionar quando você toca em "Desligar".
   "Enviar como texto" manda tudo como mensagem (WhatsApp, e-mail), sem link.
+  Opção "O livro inteiro no leitor": quem recebe lê o texto do livro com as suas marcações coloridas
+  e, tocando num trecho, vê a sua nota. Só aquele arquivo fica acessível, e só enquanto o link estiver ligado.
 - Kindle: Ajustes › Importar destaques do Kindle. Use o arquivo documents/My Clippings.txt do aparelho.
   Pode importar de novo quando quiser: o que já entrou não se repete.
 - Backup: Ajustes › Backup. Uma cópia automática por semana na nuvem (guarda 8) e download em .json.
