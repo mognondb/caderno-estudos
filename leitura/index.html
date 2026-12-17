@@ -1510,7 +1510,7 @@ async function abrirLeitor(id,opc){
    +'<button class="btn sm" data-act="rd-fechar">‹ Fechar</button><span class="rd-title">'+esc(b.titulo)+'</span>'
    +'<span class="rd-cap"><select id="rd-cap" aria-label="Capítulo"></select></span>'
    +'<div class="row" role="group" aria-label="Marcar o trecho selecionado">'+Object.keys(CORES_AN).map(k=>'<button class="swl" data-act="mt-marcar" data-cor="'+k+'" title="Marcar como '+esc(lg[k])+'" aria-label="Marcar como '+esc(lg[k])+'"><span class="dot" style="background:'+CORES_AN[k]+'"></span><span class="swl-t so-largo">'+esc(lg[k])+'</span></button>').join("")+'</div>'
-   +'<span class="so-largo"><button class="btn sm" data-act="mt-lateral">Marcações</button><button class="btn sm" data-act="rd-fonte" data-dir="-1" aria-label="Letra menor">A−</button><button class="btn sm" data-act="rd-fonte" data-dir="1" aria-label="Letra maior">A+</button>'+(TM.livroId?'':'<button class="btn sm" data-act="tm-iniciar" data-id="'+id+'">⏱</button>')+'</span>'
+   +'<span class="so-largo"><button class="btn sm" data-act="mt-lateral">Marcações</button><button class="btn sm" data-act="rd-partilhar" data-id="'+id+'">Compartilhar</button><button class="btn sm" data-act="rd-fonte" data-dir="-1" aria-label="Letra menor">A−</button><button class="btn sm" data-act="rd-fonte" data-dir="1" aria-label="Letra maior">A+</button>'+(TM.livroId?'':'<button class="btn sm" data-act="tm-iniciar" data-id="'+id+'">⏱</button>')+'</span>'
    +'<button class="btn sm so-estreito" data-act="rd-mais" aria-label="Mais ações">⋯</button></div>'
    +'<div class="rd-body"><div class="rd-scroll" id="rd-scroll"><article class="mt-texto mt-livro" id="rd-artigo"><div id="mt-corpo"></div><div id="rd-nav" class="rd-nav"></div>'
    +'<p class="small muted mt-dica">Para marcar: selecione um trecho e toque numa cor. Toque numa marcação para escrever uma nota, mudar a cor ou guardar como citação.</p></article></div><aside class="rd-side" id="mt-side" hidden></aside></div></div>';
@@ -2117,7 +2117,8 @@ const ACOES={
   "rd-fechar":()=>fecharLeitor(),
   "rd-cap":el=>irCapitulo(R.cap+Number(el.dataset.dir),0),
   "rd-fonte":el=>{const v=Math.max(14,Math.min(28,lerLS("fonte",19)+Number(el.dataset.dir)));gravarLS("fonte",v);aplicarFonte();fecharModal()},
-  "rd-mais":()=>menu("Leitor",[["mt-lateral","Marcações",""],["rd-fonte","Letra maior",'data-dir="1"'],["rd-fonte","Letra menor",'data-dir="-1"'],!TM.livroId&&["tm-iniciar","⏱ Cronometrar esta leitura",attr({id:R.livroId})],["terminei","✓ Terminei o livro",attr({id:R.livroId})]]),
+  "rd-mais":()=>menu("Leitor",[["mt-lateral","Marcações",""],["rd-fonte","Letra maior",'data-dir="1"'],["rd-fonte","Letra menor",'data-dir="-1"'],!TM.livroId&&["tm-iniciar","⏱ Cronometrar esta leitura",attr({id:R.livroId})],["rd-partilhar","Compartilhar este livro",attr({id:R.livroId})],["terminei","✓ Terminei o livro",attr({id:R.livroId})]]),
+  "rd-partilhar":el=>{const id=el.dataset.id;fecharModal();fecharLeitor();dialogoPartilha(id)},
   "mt-marcar":el=>marcarTrecho(el.dataset.cor),
   "mt-marca":el=>{if(selecaoNoTexto())return;dialogoMarca(el.dataset.id)},
   "mk-cor":el=>{R.corDialogo=el.dataset.cor;document.querySelectorAll('[data-act="mk-cor"]').forEach(b=>b.setAttribute("aria-pressed",String(b===el)))},
