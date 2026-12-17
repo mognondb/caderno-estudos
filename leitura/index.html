@@ -1657,6 +1657,7 @@ function carregarMammoth(){if(!mammothPronto)mammothPronto=carregarScript(MAMMOT
 
 /* cache local das conversões */
 const CACHE_IDB={db:null};
+const CONV_V="v2:";   // muda quando a conversão melhora, para reconverter o que já foi aberto
 function idb(){
   if(CACHE_IDB.db)return CACHE_IDB.db;
   CACHE_IDB.db=new Promise((ok,falha)=>{try{const r=indexedDB.open("caderno-leitura",1);r.onupgradeneeded=()=>r.result.createObjectStore("conv");r.onsuccess=()=>ok(r.result);r.onerror=()=>falha(r.error)}catch(e){falha(e)}});
@@ -1785,18 +1786,41 @@ function montarHtmlDoTexto({paginas,N}){
 }
 
 /* --- HTML longo → capítulos (pelos títulos; sem títulos, em partes de tamanho parecido) --- */
+/* parágrafo que na verdade é título de capítulo ("Capítulo 2", "PARTE II", "Prólogo", "IV", linha curta toda em negrito e maiúsculas) */
+const RE_CAP=/^(cap[íi]tulo|cap\.|parte|livro)\s+([ivxlcdm]+|\d+|um|uma|dois|duas|tr[êe]s|quatro|cinco|seis|sete|oito|nove|dez|onze|doze|primeir[oa]|segund[oa]|terceir[oa]|quart[oa]|quint[oa])\b.{0,70}$/i;
+const RE_ABERTURA=/^(pr[óo]logo|ep[íi]logo|pref[áa]cio|posf[áa]cio|introdu[çc][ãa]o|interl[úu]dio|nota d[oa] autor[a]?|agradecimentos)\b.{0,60}$/i;
+function pareceTitulo(e){
+  if(!/^(P|H3|H4|H5|H6)$/.test(e.tagName))return false;
+  const c=e.cloneNode(true);c.querySelectorAll(".pg-marca").forEach(x=>x.remove());
+  const t=(c.textContent||"").replace(/\s+/g," ").trim();
+  if(!t||t.length>80)return false;
+  if(RE_CAP.test(t)||RE_ABERTURA.test(t)||/^([IVXLC]{1,7}|\d{1,3})[.)]?$/.test(t))return true;
+  const forte=[...c.querySelectorAll("strong,b")].map(x=>x.textContent).join("").replace(/\s+/g," ").trim();
+  return t.length<=60&&forte===t&&/[A-ZÀ-Ú]/.test(t)&&t===t.toUpperCase()&&!/[.!?…:]$/.test(t);
+}
 function dividirEmCapitulos(html){
   const d=document.createElement("div");d.innerHTML=html;
+  for(const e of [...d.children]){if(pareceTitulo(e)){const h=document.createElement("h2");h.innerHTML=e.innerHTML;h.dataset.cap="1";e.replaceWith(h)}}
+  const temCap=!!d.querySelector('[data-cap="1"]'),temH1=!!d.querySelector(":scope > h1");
+  if(temCap&&temH1){for(const h of [...d.querySelectorAll(":scope > h1")]){const n=document.createElement("h2");n.innerHTML=h.innerHTML;h.replaceWith(n)}}
   const els=[...d.children],nivel=els.some(e=>e.tagName==="H1")?"H1":els.some(e=>e.tagName==="H2")?"H2":null;
   const caps=[];let cur=null;
   const novo=titulo=>{cur={titulo,partes:[],tam:0};caps.push(cur)};
   for(const e of els){
     const tam=(e.textContent||"").length;
     if(!cur)novo("");
-    else if(nivel&&e.tagName===nivel&&cur.tam>600)novo("");
+    else if(nivel&&e.tagName===nivel&&cur.partes.length)novo("");
     else if(cur.tam>45000&&/^(P|H\d)$/.test(e.tagName))novo("");
     if(!cur.titulo&&nivel&&e.tagName===nivel){const c=e.cloneNode(true);c.querySelectorAll(".pg-marca").forEach(x=>x.remove());cur.titulo=(c.textContent||"").replace(/\s+/g," ").trim().slice(0,80)}
     cur.partes.push(e.outerHTML);cur.tam+=tam;
+  }
+  // pedaços muito curtos (folha de rosto, "PARTE I" sozinho) juntam-se ao capítulo seguinte
+  for(let i=caps.length-2;i>=0;i--){
+    const c=caps[i],prox=caps[i+1];
+    if(c.tam>=600)continue;
+    prox.partes=c.partes.concat(prox.partes);prox.tam+=c.tam;
+    if(i>0&&c.titulo&&prox.titulo)prox.titulo=(c.titulo+" · "+prox.titulo).slice(0,90);else if(!prox.titulo)prox.titulo=c.titulo;
+    caps.splice(i,1);
   }
   return caps.map((c,i)=>{
     const h=c.partes.join("\n");let t=c.titulo;
@@ -1812,7 +1836,7 @@ async function converterPdf(buf){
 }
 async function converterDocx(buf){
   const mammoth=await carregarMammoth();
-  const r=await mammoth.convertToHtml({arrayBuffer:buf});
+  const r=await mammoth.convertToHtml({arrayBuffer:buf},{styleMap:["p[style-name='Título 1'] => h1:fresh","p[style-name='Titulo 1'] => h1:fresh","p[style-name='Título 2'] => h2:fresh","p[style-name='Titulo 2'] => h2:fresh","p[style-name='Título 3'] => h3:fresh","p[style-name='Título'] => h1:fresh","p[style-name='Title'] => h1:fresh"]});
   const d=document.createElement("div");d.innerHTML=r.value;
   const html=limparCapitulo(d,"");
   if(!(d.textContent||"").trim())throw new Error("o arquivo Word está vazio");
@@ -1822,7 +1846,7 @@ async function converterDocx(buf){
 }
 /* pacote pronto para o leitor, de qualquer tipo */
 async function obterPacote(b){
-  const ext=extDe(b),k=ext+":"+b.arquivoId;
+  const ext=extDe(b),k=CONV_V+ext+":"+b.arquivoId;
   if(ext==="epub"){
     let buf=EP.buf.get(b.arquivoId);
     if(!buf){buf=await S.assets.baixar(b.arquivoId,"epub");EP.buf.clear();EP.buf.set(b.arquivoId,buf)}
@@ -1868,7 +1892,7 @@ async function receberEpub(file){
     toast(e&&(e.code==="sem_pasta"||e.code==="tipo_recusado")?"Falta liberar a pasta dos livros no Supabase: rode o arquivo leitura/supabase-leitura.sql (veja o README).":e&&e.code==="too_large"?"Arquivo grande demais para a pasta.":"Não foi possível enviar: "+String(e&&e.message||e).slice(0,120),9000);return;
   }
   if(ext==="epub"){EP.buf.clear();EP.buf.set(up.id,buf)}
-  else{const k=ext+":"+up.id;EP.conv={k,v:conv};cacheGravar(k,conv)}
+  else{const k=CONV_V+ext+":"+up.id;EP.conv={k,v:conv};cacheGravar(k,conv)}
   const extras={arquivoId:up.id,arquivoTipo:ext,epubPos:{cap:0,frac:0},epubProg:0,...(conv&&conv.paginas?{}:{})};
   if(alvo.livroId){
     const b=livro(alvo.livroId);if(!b)return;
@@ -1969,7 +1993,7 @@ const ACOES_PARTILHA={
 
 /* ---------- leitor só de leitura para quem recebeu o link ---------- */
 async function pacotePublico(d){
-  const ext=d.arquivoTipo||"epub",id=String(d.arquivo).split("/").pop().replace(/\.[^.]+$/,""),k=ext+":"+id;
+  const ext=d.arquivoTipo||"epub",id=String(d.arquivo).split("/").pop().replace(/\.[^.]+$/,""),k=CONV_V+ext+":"+id;
   if(ext!=="epub"){const g=await cacheLer(k);if(g&&g.capitulos)return g}
   const buf=await window.cadernoPartilha.baixarArquivo(d.arquivo);
   if(ext==="epub")return abrirPacote(buf);
