@@ -620,13 +620,13 @@ window.PARTILHA_TOKEN = (new URLSearchParams(location.search).get("ler") || "").
     },
     async listar(livroId){
       const {data, error} = await sb.from("leitura_partilhas").select("token,opcoes,criado").eq("livro_id", livroId);
-      if(error) throw erro(error, /relation|does not exist|schema cache/i.test(error.message) ? "sem_tabela" : "unavailable");
+      if(error) throw erro(error, /relation|does not exist|schema cache|permission denied/i.test(error.message) ? "sem_tabela" : "unavailable");
       return data || [];
     },
     async criar(livroId, opcoes){
       const token = novoIdLocal() + novoIdLocal().slice(0, 4);
       const {error} = await sb.from("leitura_partilhas").insert({token, owner: usuario.id, livro_id: livroId, opcoes});
-      if(error) throw erro(error, /relation|does not exist|schema cache/i.test(error.message) ? "sem_tabela" : "unavailable");
+      if(error) throw erro(error, /relation|does not exist|schema cache|permission denied/i.test(error.message) ? "sem_tabela" : "unavailable");
       return token;
     },
     async alterar(token, opcoes){const {error} = await sb.from("leitura_partilhas").update({opcoes}).eq("token", token);if(error) throw erro(error)},

@@ -33,6 +33,8 @@ create table if not exists public.leitura_partilhas (
   criado timestamptz not null default now()
 );
 alter table public.leitura_partilhas enable row level security;
+-- Projetos novos do Supabase não liberam tabelas novas sozinhos: libera para quem está logado (as regras abaixo limitam a cada dono).
+grant select, insert, update, delete on public.leitura_partilhas to authenticated;
 drop policy if exists "partilha dono le" on public.leitura_partilhas;
 drop policy if exists "partilha dono cria" on public.leitura_partilhas;
 drop policy if exists "partilha dono altera" on public.leitura_partilhas;
